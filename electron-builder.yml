@@ -13,6 +13,39 @@ files:
 asarUnpack:
   - node_modules/ffmpeg-static/**
 icon: build/icon.png
+# OS file associations (PLAN-FEATURES lane E): registering these makes the OS
+# offer "Open with Media Markdown Converter" and generates the Linux desktop
+# entry MimeTypes / macOS CFBundleDocumentTypes from the same list. The
+# Electron side (electron/main.ts openFilesFromArgv) filters incoming paths
+# against READABLE_EXTENSIONS, so a registered-but-later-removed extension is
+# ignored, never an error. gif/bmp/tif are openable in-app but deliberately
+# not advertised here (spec-fixed list).
+fileAssociations:
+  - ext:
+      - png
+      - jpg
+      - jpeg
+      - webp
+      - tiff
+    name: Image document
+    description: Image scanned to markdown by Media Markdown Converter
+    role: Viewer
+  - ext:
+      - pdf
+    name: PDF document
+    description: PDF converted to markdown by Media Markdown Converter
+    role: Viewer
+  - ext:
+      - mp3
+      - wav
+      - m4a
+      - flac
+      - ogg
+      - webm
+      - aac
+    name: Audio recording
+    description: Audio transcribed to markdown by Media Markdown Converter
+    role: Viewer
 # electron-updater checks GitHub Releases for new versions (see
 # electron/main.ts). electron-builder bakes this into the packaged
 # package.json's `update` field so the updater knows where to look.
