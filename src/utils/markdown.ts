@@ -22,6 +22,37 @@ export function interruptedNotice(): string {
   return '\n\n<!-- conversion interrupted — partial output -->';
 }
 
+/** Optional provenance fields for `buildFrontmatter`; absent (or empty) = omitted. */
+export interface FrontmatterFields {
+  source?: string;
+  model?: string;
+  date?: string;
+}
+
+/**
+ * YAML frontmatter block for a converted document, or '' when no field has a
+ * value — so a config with frontmatter disabled (or all flags off) writes
+ * byte-identical output to today. Emitted as
+ * `---\nkey: "value"\n---\n\n` and meant to be prefixed to the body; the
+ * blank line after the closing fence keeps the body's first line a paragraph
+ * heading rather than frontmatter continuation.
+ *
+ * Values are double-quoted with JSON.stringify escaping: JSON string syntax
+ * is a subset of YAML's double-quoted style, so quotes, backslashes,
+ * newlines and control characters in a hostile filename can neither break
+ * out of the scalar nor smuggle in extra keys. Fixed key order (source,
+ * model, date) keeps output stable across runs.
+ */
+export function buildFrontmatter(fields: FrontmatterFields): string {
+  const lines: string[] = [];
+  for (const key of ['source', 'model', 'date'] as const) {
+    const value = fields[key];
+    if (value) lines.push(`${key}: ${JSON.stringify(value)}`);
+  }
+  if (lines.length === 0) return '';
+  return `---\n${lines.join('\n')}\n---\n\n`;
+}
+
 /** `notes.md` -> `notes_2026-08-13T09-41-07.md`, for the "rename" conflict strategy. */
 export function timestampedMarkdownName(baseName: string, now = new Date()): string {
   const timestamp = now.toISOString().replace(/[:.]/g, '-').slice(0, 19);

@@ -26,8 +26,14 @@ async function postOpenRouterTranscription(
   audioFormat: string,
   signal: AbortSignal,
   retry: RetryOptions = TRANSCRIPTION_RETRY,
+  /** Settings audioCustomInstructions, sent as the endpoint's top-level
+   *  `prompt` field (documented as "context to guide transcription"; omitted
+   *  when blank so the body stays byte-identical to pre-feature requests). */
+  customInstructions?: string,
 ): Promise<{ text: string; usage?: UsageInfo }> {
   const url = `${baseUrl.replace(/\/+$/, '')}/audio/transcriptions`;
+
+  const instructions = customInstructions?.trim();
 
   const res = await fetchWithRetry(url, {
     method: 'POST',
@@ -39,6 +45,7 @@ async function postOpenRouterTranscription(
     body: JSON.stringify({
       model,
       input_audio: { data: audioBase64, format: audioFormat },
+      ...(instructions ? { prompt: instructions } : {}),
     }),
     signal,
   }, 'OpenRouter transcription API', retry);
@@ -74,6 +81,9 @@ export async function convertAudioWithOpenRouterTranscription(
   onUsage?: (usage: UsageInfo) => void,
   onProgress?: (current: number, total: number) => void,
   sourcePath?: string,
+  /** Settings audioCustomInstructions — forwarded to every POST this makes,
+   *  including each ffmpeg chunk upload. */
+  customInstructions?: string,
 ): Promise<string> {
   // Splitting is done by ffmpeg over IPC in Electron's main process — it
   // streams the file rather than loading it whole, so this stays cheap
@@ -83,7 +93,7 @@ export async function convertAudioWithOpenRouterTranscription(
   // (fine for short files; long ones still hit the 60s timeout above, same
   // as before this fix).
   if (typeof window === 'undefined' || typeof window.electronAPI === 'undefined') {
-    const { text, usage } = await postOpenRouterTranscription(apiKey, baseUrl, model, audioBase64, audioFormat, signal);
+    const { text, usage } = await postOpenRouterTranscription(apiKey, baseUrl, model, audioBase64, audioFormat, signal, TRANSCRIPTION_RETRY, customInstructions);
     const formatted = paragraphFormatFlatTranscript(text);
     if (usage) onUsage?.(usage);
     onChunk(formatted);
@@ -98,7 +108,7 @@ export async function convertAudioWithOpenRouterTranscription(
       : window.electronAPI.splitAudio(audioBase64, OPENROUTER_TRANSCRIPTION_CHUNK_SECONDS)),
     // NO_FETCH_RETRY: the per-chunk wrap inside transcribeFfmpegChunks owns the
     // retry budget here (≤2 uploads per chunk, not 2×2).
-    (chunkBase64) => postOpenRouterTranscription(apiKey, baseUrl, model, chunkBase64, 'mp3', signal, NO_FETCH_RETRY),
+    (chunkBase64) => postOpenRouterTranscription(apiKey, baseUrl, model, chunkBase64, 'mp3', signal, NO_FETCH_RETRY, customInstructions),
     onChunk,
     signal,
     onProgress,

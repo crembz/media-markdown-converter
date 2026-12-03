@@ -6,7 +6,7 @@
 // from './llm' working unchanged (App/cli/ConfigPanel/StatusBar/tests).
 import Anthropic from '@anthropic-ai/sdk';
 import { AppConfig } from '../types';
-import { OCR_SYSTEM_PROMPT, AUDIO_TRANSCRIPTION_SYSTEM_PROMPT } from '../utils/prompt';
+import { OCR_SYSTEM_PROMPT, AUDIO_TRANSCRIPTION_SYSTEM_PROMPT, withCustomInstructions } from '../utils/prompt';
 import { isUnlimitedOcrModel, parseGroundedOcr } from '../utils/unlimited-ocr';
 import { resolveAudioSettings, resolveVisionSettings, supportsAudio } from './providerDefaults';
 import type { UsageInfo } from './providers/shared/usage';
@@ -44,6 +44,13 @@ export async function convertImageToMarkdown(
 
   signal.throwIfAborted();
 
+  // Settings custom instructions ride every vision branch EXCEPT the
+  // unlimited-ocr contract paths below, which forbid extra prompt text
+  // (src/utils/unlimited-ocr.ts). withCustomInstructions returns the base
+  // prompt verbatim when the field is absent/blank, so requests are
+  // byte-identical to pre-feature behavior by default.
+  const ocrPrompt = withCustomInstructions(OCR_SYSTEM_PROMPT, config.customInstructions);
+
   if (resolved.provider === 'anthropic') {
     const client = new Anthropic({
       apiKey: resolved.apiKey,
@@ -52,7 +59,7 @@ export async function convertImageToMarkdown(
       maxRetries: 2,
     });
 
-    return convertWithAnthropic(client, resolved.model, imageBase64, onChunk, signal, onUsage);
+    return convertWithAnthropic(client, resolved.model, imageBase64, onChunk, signal, onUsage, config.customInstructions);
   }
 
   if (resolved.provider === 'gemini') {
@@ -74,8 +81,9 @@ export async function convertImageToMarkdown(
         : [
             // The OCR instructions used to be omitted entirely on this path —
             // every other provider sends them, so Gemini was transcribing with no
-            // formatting or output rules at all.
-            { text: OCR_SYSTEM_PROMPT },
+            // formatting or output rules at all. This endpoint has no system
+            // message, so the prompt rides as the first text part.
+            { text: ocrPrompt },
             { inline_data: { mime_type: extractMediaType(imageBase64), data: extractBase64(imageBase64) } },
           ],
       onChunk,
@@ -89,7 +97,7 @@ export async function convertImageToMarkdown(
     if (!resolved.apiKey) {
       throw new Error('Mistral API key is not configured. Please set your LLM API key in the config panel.');
     }
-    return convertWithMistralOcr(resolved.apiKey, resolved.baseUrl || 'https://api.mistral.ai/v1', resolved.model, imageBase64, onChunk, signal);
+    return convertWithMistralOcr(resolved.apiKey, resolved.baseUrl || 'https://api.mistral.ai/v1', resolved.model, imageBase64, onChunk, signal, config.customInstructions);
   }
 
   // unlimited-ocr is a narrow OCR model trained on the bare "OCR:" task
@@ -100,7 +108,7 @@ export async function convertImageToMarkdown(
   const text = await streamOpenAIChat(
     createOpenAIClient(resolved),
     resolved.model,
-    unlimited ? null : OCR_SYSTEM_PROMPT,
+    unlimited ? null : ocrPrompt,
     unlimited
       ? [
           { type: 'image_url', image_url: { url: imageBase64 } },
@@ -148,6 +156,13 @@ export async function convertAudioToMarkdown(
 
   const rawBase64 = audioBase64.indexOf(',') !== -1 ? audioBase64.slice(audioBase64.indexOf(',') + 1) : audioBase64;
 
+  // The audio twin of the vision instructions above, built from
+  // config.audioCustomInstructions ONLY — there is no audio→vision
+  // cross-inheritance for instructions (unlike credentials/model, see
+  // providerDefaults): vision instructions describing a page layout must not
+  // leak into a transcript. Blank/absent keeps every request byte-identical.
+  const audioPrompt = withCustomInstructions(AUDIO_TRANSCRIPTION_SYSTEM_PROMPT, config.audioCustomInstructions);
+
   if (resolved.provider === 'gemini') {
     if (!resolved.apiKey) {
       throw new Error('Gemini API key is not configured. Please set your LLM API key in the config panel.');
@@ -156,7 +171,9 @@ export async function convertAudioToMarkdown(
       resolved.apiKey,
       resolved.model,
       [
-        { text: AUDIO_TRANSCRIPTION_SYSTEM_PROMPT },
+        // No system message on this endpoint, so the instructions ride the
+        // prompt part (same as the vision path).
+        { text: audioPrompt },
         { inline_data: { mime_type: mimeType, data: rawBase64 } },
       ],
       onChunk,
@@ -169,18 +186,22 @@ export async function convertAudioToMarkdown(
     if (!resolved.apiKey) {
       throw new Error('Mistral API key is not configured. Please set your LLM API key in the config panel.');
     }
+    // No instructions here on purpose: unlike OpenAI's /audio/transcriptions,
+    // Mistral's transcription endpoint takes no prompt/context field at all
+    // (its body is file/model/diarize/timestamp_granularities), so there is
+    // nowhere honest to put them.
     return convertAudioWithMistral(resolved.apiKey, resolved.baseUrl || 'https://api.mistral.ai/v1', resolved.model, rawBase64, mimeType, onChunk, signal);
   }
 
   // openai-compatible — dedicated transcription endpoint, no chat attempt
   // (see convertAudioWithOpenAICompatible for why).
   if (resolved.provider === 'openai-compatible') {
-    return convertAudioWithOpenAICompatible(resolved, rawBase64, mimeType, onChunk, signal, onUsage, onProgress, sourcePath);
+    return convertAudioWithOpenAICompatible(resolved, rawBase64, mimeType, onChunk, signal, onUsage, onProgress, sourcePath, config.audioCustomInstructions);
   }
 
   // openai / openrouter — both use the OpenAI-compatible chat completions API
   // The chat-first attempt + transcription-endpoint fallback lives in providers/openai.ts.
-  return convertAudioWithOpenAIChat(resolved, rawBase64, mimeType, onChunk, signal, onUsage, onProgress, sourcePath);
+  return convertAudioWithOpenAIChat(resolved, rawBase64, mimeType, onChunk, signal, onUsage, onProgress, sourcePath, config.audioCustomInstructions);
 }
 
 // Name-based fallback for providers whose /models endpoint doesn't expose
@@ -302,7 +323,7 @@ export async function fetchVisionCapableModels(
 // ─── Public surface ───────────────────────────────────────────────────────
 // Everything ever importable from './llm' stays importable from here; the
 // implementations moved into src/services/providers/.
-export { mergeUsage } from './providers/shared/usage';
+export { mergeUsage, estimateCost, PRICES_USD_PER_MTOK, type PricePerMTok } from './providers/shared/usage';
 export type { UsageInfo } from './providers/shared/usage';
 export { fetchWithRetry, type RetryOptions } from './providers/shared/fetch';
 export {

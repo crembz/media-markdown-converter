@@ -1,5 +1,5 @@
 import type Anthropic from '@anthropic-ai/sdk';
-import { OCR_SYSTEM_PROMPT } from '../../utils/prompt';
+import { OCR_SYSTEM_PROMPT, withCustomInstructions } from '../../utils/prompt';
 import { fetchOrThrow, runZeroDeltaRetry } from './shared/fetch';
 import { extractBase64, extractMediaType } from './shared/audio';
 import type { UsageInfo } from './shared/usage';
@@ -11,6 +11,9 @@ export async function convertWithAnthropic(
   onChunk: (text: string) => void,
   signal: AbortSignal,
   onUsage?: (usage: UsageInfo) => void,
+  /** Settings customInstructions — appended to the OCR system prompt, or
+   *  left untouched when blank/absent (see withCustomInstructions). */
+  customInstructions?: string,
 ): Promise<string> {
   const mediaType = extractMediaType(imageBase64);
   const base64Data = extractBase64(imageBase64);
@@ -27,7 +30,7 @@ export async function convertWithAnthropic(
         // between reasoning and the transcription itself. 32000 clears every
         // current Claude model's per-model cap while leaving ample room.
         max_tokens: 32000,
-        system: OCR_SYSTEM_PROMPT,
+        system: withCustomInstructions(OCR_SYSTEM_PROMPT, customInstructions),
         messages: [
           {
             role: 'user',

@@ -133,9 +133,14 @@ export async function convertWithMistralOcr(
   imageBase64: string,
   onChunk: (text: string) => void,
   signal: AbortSignal,
+  /** Settings customInstructions. This endpoint takes no system prompt, so
+   *  the instructions go into its dedicated `prompt` field — and only when
+   *  non-blank, keeping the unset-config request byte-identical. */
+  customInstructions?: string,
 ): Promise<string> {
   const url = `${baseUrl.replace(/\/+$/, '')}/ocr`;
 
+  const instructions = customInstructions?.trim();
   const res = await fetchWithRetry(url, {
     method: 'POST',
     headers: {
@@ -145,6 +150,7 @@ export async function convertWithMistralOcr(
     body: JSON.stringify({
       model,
       document: { type: 'image_url', image_url: imageBase64 },
+      ...(instructions ? { prompt: instructions } : {}),
     }),
     signal,
   }, 'Mistral OCR API');

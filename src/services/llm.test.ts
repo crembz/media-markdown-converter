@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AppConfig } from '../types';
 import { getDefaultConfig } from './providerDefaults';
+import { AUDIO_TRANSCRIPTION_SYSTEM_PROMPT, OCR_SYSTEM_PROMPT } from '../utils/prompt';
 import {
   buildTranscriptionUrl,
   chunkSecondsForContext,
@@ -827,5 +828,275 @@ describe('per-chunk retry (OpenRouter ffmpeg chunks)', () => {
     expect(result).toBe('First. Second. Third.');
     expect(n).toBe(7); // 2 chat + (500,retry) + ok + (429,retry)
     expect(cleanup).toHaveBeenCalledWith('/tmp/mmc-audio-test');
+  });
+});
+
+// Every prompt site the two entry points own, checked from the OUTSIDE: the
+// request bodies that actually leave. Settings customInstructions must append
+// a section to the built-in prompt on every non-unlimited-ocr path (system
+// message, Anthropic `system`, Gemini's first text part, Mistral OCR's
+// `prompt` field, transcription endpoints' `prompt` field — including each
+// ffmpeg chunk upload), and an unset field must leave the body byte-identical.
+describe('custom instructions reach every prompt site', () => {
+  const IMAGE = 'data:image/png;base64,aGk=';
+  const AUDIO_BASE64 = btoa('sample audio bytes');
+  const VISION = '  Prefer markdown tables.  ';
+  const AUDIO = 'The speaker is Mara.';
+  const SECTION = '## Additional instructions';
+  const signal = () => new AbortController().signal;
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const capture = (respond: (callIndex: number) => Response) => {
+    const calls: Array<{ url: string; body: unknown }> = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
+      calls.push({ url: String(input), body: init?.body });
+      return respond(calls.length - 1);
+    }));
+    return calls;
+  };
+
+  const json = (body: unknown) =>
+    new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+  const sse = (body: string) =>
+    new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+
+  const openaiChunk = (text: string) =>
+    `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: text }, finish_reason: null }] })}\n\n`;
+  const openaiSSE = () => sse(openaiChunk('Done.') + 'data: [DONE]\n\n');
+
+  const geminiSSE = () =>
+    sse(
+      `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Done.' }] } }] })}\n\n`
+      + 'data: [DONE]\n\n',
+    );
+
+  // Each SSE event is `event: <name>\ndata: <json>\n\n` — a blank line in the
+  // wrong place terminates the event with empty data and the SDK's parser dies.
+  const anthropicEvent = (name: string, data: unknown) =>
+    `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
+  const anthropicSSE = () =>
+    sse(
+      anthropicEvent('message_start', {
+        type: 'message_start',
+        message: { id: '1', type: 'message', role: 'assistant', model: 'm', content: [], usage: { input_tokens: 3, output_tokens: 1 } },
+      })
+      + anthropicEvent('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } })
+      + anthropicEvent('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Done.' } })
+      + anthropicEvent('content_block_stop', { type: 'content_block_stop', index: 0 })
+      + anthropicEvent('message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 2 } })
+      + anthropicEvent('message_stop', { type: 'message_stop' }),
+    );
+
+  function vision(overrides: Partial<AppConfig>): AppConfig {
+    return {
+      ...getDefaultConfig('openai-compatible'),
+      apiKey: 'vision-key',
+      model: 'vision-chat-model',
+      baseUrl: 'http://127.0.0.1:9999/v1',
+      ...overrides,
+    };
+  }
+
+  const scan = (config: AppConfig) =>
+    convertImageToMarkdown(config, IMAGE, () => {}, signal());
+
+  const transcribe = (config: AppConfig) =>
+    convertAudioToMarkdown(config, AUDIO_BASE64, 'audio/mpeg', () => {}, signal());
+
+  const chatMessages = (body: unknown) =>
+    JSON.parse(String(body)) as { messages: Array<{ role: string; content: unknown }> };
+
+  // ─── vision ───────────────────────────────────────────────────────────────
+
+  it('appends the section to the system prompt on the OpenAI chat vision path', async () => {
+    const calls = capture(() => openaiSSE());
+    await scan(vision({ customInstructions: VISION }));
+
+    expect(chatMessages(calls[0].body).messages[0]).toEqual({
+      role: 'system',
+      // Trimmed, appended — the base contract is never replaced.
+      content: `${OCR_SYSTEM_PROMPT}\n\n${SECTION}\nPrefer markdown tables.`,
+    });
+  });
+
+  it('sends the untouched base prompt when no instructions are saved', async () => {
+    const calls = capture(() => openaiSSE());
+    await scan(vision({}));
+
+    expect(chatMessages(calls[0].body).messages[0].content).toBe(OCR_SYSTEM_PROMPT);
+    expect(String(calls[0].body)).not.toContain(SECTION);
+  });
+
+  it('keeps blank instructions from reaching the wire at all', async () => {
+    const calls = capture(() => openaiSSE());
+    await scan(vision({ customInstructions: '   \n  ' }));
+
+    expect(chatMessages(calls[0].body).messages[0].content).toBe(OCR_SYSTEM_PROMPT);
+  });
+
+  it('leaves the unlimited-ocr contract alone: no system message, bare "OCR:" task', async () => {
+    const calls = capture(() => openaiSSE());
+    await scan(vision({ model: 'unlimited-ocr-2.0', customInstructions: VISION }));
+
+    const body = chatMessages(calls[0].body);
+    expect(body.messages.map((m) => m.role)).toEqual(['user']);
+    expect(String(calls[0].body)).not.toContain(SECTION);
+    expect(JSON.stringify(body.messages[0].content)).toContain('OCR:');
+  });
+
+  it('appends the section to Anthropic\'s system field', async () => {
+    const calls = capture(() => anthropicSSE());
+    await scan(vision({ ...getDefaultConfig('anthropic'), apiKey: 'anthropic-key', model: 'claude-sonnet-4-5', customInstructions: VISION }));
+
+    const body = JSON.parse(String(calls[0].body)) as { system: string };
+    expect(body.system.startsWith(OCR_SYSTEM_PROMPT)).toBe(true);
+    expect(body.system.endsWith(`${SECTION}\nPrefer markdown tables.`)).toBe(true);
+  });
+
+  it('sends the section as Gemini\'s first text part (no system message on that endpoint)', async () => {
+    const calls = capture(() => geminiSSE());
+    await scan(vision({ ...getDefaultConfig('gemini'), apiKey: 'gemini-key', customInstructions: VISION }));
+
+    const parts = (JSON.parse(String(calls[0].body)) as { contents: Array<{ parts: Array<{ text?: string; inline_data?: unknown }> }> })
+      .contents[0].parts;
+    expect(parts[0].text).toBe(`${OCR_SYSTEM_PROMPT}\n\n${SECTION}\nPrefer markdown tables.`);
+    expect(parts[1].inline_data ?? parts[1]).toBeTruthy();
+  });
+
+  it('sends the instructions as the Mistral OCR endpoint\'s prompt field, omitted when blank', async () => {
+    const withPrompt = capture(() => json({ pages: [{ markdown: 'Done.' }] }));
+    await scan(vision({ ...getDefaultConfig('mistral'), apiKey: 'mistral-key', model: 'mistral-ocr-latest', customInstructions: VISION }));
+    expect(JSON.parse(String(withPrompt[0].body)).prompt).toBe('Prefer markdown tables.');
+
+    const withoutPrompt = capture(() => json({ pages: [{ markdown: 'Done.' }] }));
+    await scan(vision({ ...getDefaultConfig('mistral'), apiKey: 'mistral-key', model: 'mistral-ocr-latest', customInstructions: '' }));
+    expect('prompt' in JSON.parse(String(withoutPrompt[0].body))).toBe(false);
+  });
+
+  // ─── audio ────────────────────────────────────────────────────────────────
+
+  it('appends the audio section to the chat-first transcription system prompt', async () => {
+    const calls = capture(() => openaiSSE());
+    await transcribe(vision({ provider: 'openai', audioCustomInstructions: AUDIO }));
+
+    expect(chatMessages(calls[0].body).messages[0]).toEqual({
+      role: 'system',
+      content: `${AUDIO_TRANSCRIPTION_SYSTEM_PROMPT}\n\n${SECTION}\n${AUDIO}`,
+    });
+  });
+
+  it('never crosses the audio/vision instruction boundary', async () => {
+    const calls = capture(() => openaiSSE());
+    await transcribe(vision({ provider: 'openai', customInstructions: VISION }));
+
+    expect(String(calls[0].body)).not.toContain(SECTION);
+
+    const visionCalls = capture(() => openaiSSE());
+    await scan(vision({ provider: 'openai', audioCustomInstructions: AUDIO }));
+    expect(String(visionCalls[0].body)).not.toContain(SECTION);
+  });
+
+  it('sends the audio instructions as the multipart prompt field, once per upload', async () => {
+    const calls = capture(() => json({ text: 'Done.' }));
+    await transcribe(vision({ audioProvider: 'openai-compatible', audioModel: 'ggml-large-v3', audioBaseUrl: 'http://127.0.0.1:9999/v1', audioCustomInstructions: AUDIO }));
+
+    expect((calls[0].body as FormData).get('prompt')).toBe(AUDIO);
+
+    const blank = capture(() => json({ text: 'Done.' }));
+    await transcribe(vision({ audioProvider: 'openai-compatible', audioModel: 'ggml-large-v3', audioBaseUrl: 'http://127.0.0.1:9999/v1' }));
+    expect((blank[0].body as FormData).get('prompt')).toBeNull();
+  });
+
+  it('repeats the prompt field on every ffmpeg chunk upload (openai-compatible overflow retry)', async () => {
+    const calls = capture((i) =>
+      i === 0
+        ? new Response('{"error":{"code":400,"message":"request (6250 tokens) exceeds the available context size (4096 tokens), try increasing it","type":"exceed_context_size_error","n_ctx":4096}}', { status: 400 })
+        : json({ text: `Chunk ${i}.` }),
+    );
+    vi.stubGlobal('window', {
+      electronAPI: {
+        splitAudioFile: vi.fn(async () => ({ dir: '/tmp/mmc-prompt-test', files: ['/tmp/a.mp3', '/tmp/b.mp3'] })),
+        splitAudio: vi.fn(),
+        readFileAsBase64: vi.fn(async () => `data:audio/mpeg;base64,${AUDIO_BASE64}`),
+        cleanupTempDir: vi.fn(async () => {}),
+      },
+    });
+
+    await convertAudioToMarkdown(
+      vision({ audioProvider: 'openai-compatible', audioModel: 'ggml-large-v3', audioBaseUrl: 'http://127.0.0.1:9999/v1', audioCustomInstructions: AUDIO }),
+      AUDIO_BASE64, 'audio/mpeg', () => {}, signal(), undefined, undefined, '/home/alex/long.mp3',
+    );
+
+    expect(calls).toHaveLength(3); // whole file rejected, then one POST per chunk
+    for (const chunk of calls.slice(1)) {
+      expect((chunk.body as FormData).get('prompt')).toBe(AUDIO);
+    }
+  });
+
+  it('reaches the chat-first fallback endpoints too (OpenAI multipart, OpenRouter JSON + chunks)', async () => {
+    const chatReject = () =>
+      new Response(JSON.stringify({ error: { message: 'This model is only available via the /v1/audio/transcriptions endpoint' } }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+    // openai → OpenAI's own multipart endpoint.
+    const openaiCalls = capture((i) => (i < 2 ? chatReject() : json({ text: 'Done.' })));
+    await transcribe(vision({ provider: 'openai', audioModel: 'gpt-4o-mini-transcribe', audioCustomInstructions: AUDIO }));
+    const openaiForm = openaiCalls[openaiCalls.length - 1].body as FormData;
+    expect(String(openaiCalls[openaiCalls.length - 1].url)).toContain('/audio/transcriptions');
+    expect(openaiForm.get('prompt')).toBe(AUDIO);
+
+    // openrouter → its JSON transcription endpoint.
+    const orCalls = capture((i) => (i < 2 ? chatReject() : json({ text: 'Done.' })));
+    await transcribe(vision({
+      audioProvider: 'openrouter', audioApiKey: 'or-key', audioModel: 'openai/gpt-transcribe',
+      audioBaseUrl: 'https://openrouter.ai/api/v1', audioCustomInstructions: AUDIO,
+    }));
+    expect(orCalls[orCalls.length - 1].url).toBe('https://openrouter.ai/api/v1/audio/transcriptions');
+    expect(JSON.parse(String(orCalls[orCalls.length - 1].body)).prompt).toBe(AUDIO);
+  });
+
+  it('sends the prompt on each OpenRouter chunk upload as well', async () => {
+    const chatReject = () =>
+      new Response(JSON.stringify({ error: { message: 'This model is only available via the /v1/audio/transcriptions endpoint' } }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    const calls = capture((i) => (i < 2 ? chatReject() : json({ text: `Chunk ${i - 1}.` })));
+    vi.stubGlobal('window', {
+      electronAPI: {
+        splitAudioFile: vi.fn(async () => ({ dir: '/tmp/mmc-prompt-test', files: ['/tmp/a.mp3', '/tmp/b.mp3'] })),
+        splitAudio: vi.fn(),
+        readFileAsBase64: vi.fn(async () => `data:audio/mpeg;base64,${AUDIO_BASE64}`),
+        cleanupTempDir: vi.fn(async () => {}),
+      },
+    });
+
+    await convertAudioToMarkdown(
+      vision({
+        audioProvider: 'openrouter', audioApiKey: 'or-key', audioModel: 'openai/gpt-transcribe',
+        audioBaseUrl: 'https://openrouter.ai/api/v1', audioCustomInstructions: AUDIO,
+      }),
+      AUDIO_BASE64, 'audio/mpeg', () => {}, signal(), undefined, undefined, '/home/alex/talk.mp3',
+    );
+
+    const chunkBodies = calls.slice(2).map((c) => JSON.parse(String(c.body)));
+    expect(chunkBodies).toHaveLength(2);
+    for (const body of chunkBodies) {
+      expect(body.prompt).toBe(AUDIO);
+      expect(body.input_audio.format).toBe('mp3');
+    }
+  });
+
+  it('omits the prompt field on every endpoint when the audio field is blank', async () => {
+    const calls = capture(() => json({ text: 'Done.' }));
+    await transcribe(vision({ audioProvider: 'openai-compatible', audioModel: 'ggml-large-v3', audioBaseUrl: 'http://127.0.0.1:9999/v1', audioCustomInstructions: '  ' }));
+
+    expect((calls[0].body as FormData).get('prompt')).toBeNull();
   });
 });

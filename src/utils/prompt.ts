@@ -1,3 +1,15 @@
+// Appends the user's Settings "custom instructions" to a built-in system
+// prompt. Blank/whitespace/absent extra returns the base VERBATIM — an unset
+// field must leave every request byte-identical to pre-feature behavior. The
+// text is appended, never replaced: the base prompt carries the output-format
+// contract the downstream parsing assumes. Never apply this to unlimited-ocr
+// models — their contract forbids extra prompt text (src/utils/unlimited-ocr.ts).
+export function withCustomInstructions(base: string, extra?: string): string {
+  const trimmed = extra?.trim();
+  if (!trimmed) return base;
+  return `${base}\n\n## Additional instructions\n${trimmed}`;
+}
+
 export const OCR_SYSTEM_PROMPT = `You are a precise document transcription assistant. Your task is to convert the provided image into accurate markdown text.
 
 ## Instructions

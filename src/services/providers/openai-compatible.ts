@@ -38,6 +38,9 @@ export async function convertAudioWithOpenAICompatible(
   onUsage?: (usage: UsageInfo) => void,
   onProgress?: (current: number, total: number) => void,
   sourcePath?: string,
+  /** Settings audioCustomInstructions — sent as the OpenAI-standard
+   *  multipart `prompt` field (see requestOpenAICompatibleTranscription). */
+  customInstructions?: string,
 ): Promise<string> {
   const hasElectron = typeof window !== 'undefined' && typeof window.electronAPI !== 'undefined';
 
@@ -59,7 +62,7 @@ export async function convertAudioWithOpenAICompatible(
         void window.electronAPI.cleanupTempDir(dir).catch(() => {});
       }
     }
-    const { text, usage } = await requestOpenAICompatibleTranscription(resolved, base64, uploadMime, signal);
+    const { text, usage } = await requestOpenAICompatibleTranscription(resolved, base64, uploadMime, signal, TRANSCRIPTION_RETRY, customInstructions);
     const formatted = paragraphFormatFlatTranscript(text);
     if (usage) onUsage?.(usage);
     onChunk(formatted);
@@ -83,7 +86,7 @@ export async function convertAudioWithOpenAICompatible(
         : window.electronAPI.splitAudio(audioBase64, chunkSeconds)),
       // NO_FETCH_RETRY: the per-chunk wrap inside transcribeFfmpegChunks owns
       // the retry budget here (≤2 uploads per chunk, not 2×2).
-      (chunkBase64) => requestOpenAICompatibleTranscription(resolved, chunkBase64, 'audio/mpeg', signal, NO_FETCH_RETRY),
+      (chunkBase64) => requestOpenAICompatibleTranscription(resolved, chunkBase64, 'audio/mpeg', signal, NO_FETCH_RETRY, customInstructions),
       onChunk,
       signal,
       onProgress,
@@ -101,10 +104,22 @@ async function requestOpenAICompatibleTranscription(
   mimeType: string,
   signal: AbortSignal,
   retry: RetryOptions = TRANSCRIPTION_RETRY,
+  /** Settings audioCustomInstructions. */
+  customInstructions?: string,
 ): Promise<{ text: string; usage?: UsageInfo }> {
   const url = buildTranscriptionUrl(resolved.baseUrl);
 
   const form = audioFormData(audioBase64, mimeType, resolved.model);
+
+  // The OpenAI transcription API's standard `prompt` field (context/instructions
+  // for the ASR model). Omitted entirely when blank so servers see the exact
+  // same multipart body as before this feature. Sent per POST, which is what
+  // the ffmpeg-chunked path needs — its postChunk closes over this function,
+  // so every chunk upload carries the instructions too.
+  const instructions = customInstructions?.trim();
+  if (instructions) {
+    form.append('prompt', instructions);
+  }
 
   // A keyless local server (the usual case for whisper.cpp / vLLM) has no key
   // to send; an empty "Bearer " header is rejected by some gateways, so omit

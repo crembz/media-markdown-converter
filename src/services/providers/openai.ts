@@ -1,4 +1,4 @@
-import { AUDIO_TRANSCRIPTION_SYSTEM_PROMPT } from '../../utils/prompt';
+import { AUDIO_TRANSCRIPTION_SYSTEM_PROMPT, withCustomInstructions } from '../../utils/prompt';
 import type { ResolvedProvider } from '../providerDefaults';
 import { fetchWithRetry, TRANSCRIPTION_RETRY } from './shared/fetch';
 import { audioFormData, getInputAudioFormat, paragraphFormatFlatTranscript } from './shared/audio';
@@ -18,10 +18,18 @@ async function convertAudioWithOpenAITranscription(
   onChunk: (text: string) => void,
   signal: AbortSignal,
   onUsage?: (usage: UsageInfo) => void,
+  /** Settings audioCustomInstructions — see requestOpenAICompatibleTranscription
+   *  for why the field is omitted rather than sent empty. */
+  customInstructions?: string,
 ): Promise<string> {
   const url = 'https://api.openai.com/v1/audio/transcriptions';
 
   const form = audioFormData(audioBase64, mimeType, model);
+
+  const instructions = customInstructions?.trim();
+  if (instructions) {
+    form.append('prompt', instructions);
+  }
 
   const res = await fetchWithRetry(url, {
     method: 'POST',
@@ -66,6 +74,12 @@ export async function convertAudioWithOpenAIChat(
   onUsage?: (usage: UsageInfo) => void,
   onProgress?: (current: number, total: number) => void,
   sourcePath?: string,
+  /** Settings audioCustomInstructions — appended to the transcription system
+   *  prompt on the chat-first attempt and forwarded to the dedicated
+   *  transcription-endpoint fallbacks, which accept the OpenAI-standard
+   *  `prompt` field (omitted there when blank, so an unset config sends the
+   *  same bytes as before this feature). */
+  customInstructions?: string,
 ): Promise<string> {
   const client = createOpenAIClient(resolved);
   const audioFormat = getInputAudioFormat(mimeType);
@@ -74,7 +88,7 @@ export async function convertAudioWithOpenAIChat(
     return await streamOpenAIChat(
       client,
       resolved.model,
-      AUDIO_TRANSCRIPTION_SYSTEM_PROMPT,
+      withCustomInstructions(AUDIO_TRANSCRIPTION_SYSTEM_PROMPT, customInstructions),
       [{
         type: 'input_audio',
         // The SDK narrows format to 'wav' | 'mp3', but the endpoint accepts
@@ -109,9 +123,12 @@ export async function convertAudioWithOpenAIChat(
         onUsage,
         onProgress,
         sourcePath,
+        customInstructions,
       );
     }
 
-    return convertAudioWithOpenAITranscription(resolved.apiKey, resolved.model, rawBase64, mimeType, onChunk, signal, onUsage);
+    return convertAudioWithOpenAITranscription(
+      resolved.apiKey, resolved.model, rawBase64, mimeType, onChunk, signal, onUsage, customInstructions,
+    );
   }
 }
