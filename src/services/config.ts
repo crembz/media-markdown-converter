@@ -84,6 +84,14 @@ export async function loadConfig(): Promise<AppConfig | null> {
         audioUseApiKey: fileConfig.audioUseApiKey,
         audioApiKeys: fileConfig.audioApiKeys || {},
         audioBaseUrls: fileConfig.audioBaseUrls || {},
+        // Transient main → renderer decrypt-failure signal (see the doc
+        // comment in src/types.ts): passed through untouched so ConfigPanel
+        // can name the fields to re-enter while the rest of this config
+        // survives intact. Undefined stays undefined; the env branch never
+        // decrypts anything, so there the field simply never appears. Never
+        // persisted — save-config strips it server-side, and the ConfigPanel
+        // save payload is freshly assembled and never carries it.
+        credentialsDecryptFailed: fileConfig.credentialsDecryptFailed,
       };
     }
   } catch {

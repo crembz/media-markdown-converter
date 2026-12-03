@@ -51,6 +51,20 @@ export interface AppConfig {
   audioApiKeys?: Record<string, string>;
   /** Per-audio-provider base URL recall map (mirrors `baseUrls`). */
   audioBaseUrls?: Record<string, string>;
+
+  /**
+   * Transient main-process → renderer signal, NOT config state: labels of
+   * saved credentials that failed to decrypt on load (keychain reset,
+   * config.json copied from another user/machine, OS crypto unavailable).
+   * The main process blanks only those fields and keeps the rest of the
+   * config (rescueDecrypt, src/utils/decryptRescue.ts); ConfigPanel names
+   * them so the user knows exactly what to re-enter. Never persisted:
+   * save-config strips it before writing, because the renderer's
+   * payload rides a wholesale `{...config}` spread into config.json and a
+   * stale label list must not survive into the file (and back onto the next
+   * load).
+   */
+  credentialsDecryptFailed?: string[];
 }
 
 export type MediaFileType = 'image' | 'pdf' | 'audio';
@@ -73,7 +87,14 @@ export interface ElectronAPI {
   readFileAsBase64(path: string): Promise<string>;
   /** Raw bytes — cheaper than readFileAsBase64 when no data URI is needed. */
   readFileBytes(path: string): Promise<Uint8Array>;
-  writeFile(path: string, content: string): Promise<void>;
+  /**
+   * Write text to `path` (the main process restricts this to `.md`).
+   * `opts.exclusive: true` fails with EEXIST instead of overwriting when the
+   * target already exists — the no-clobber mode used for every write except
+   * an explicit overwrite strategy, closing the window in which a file can
+   * appear in the output folder after the renderer's conflict check.
+   */
+  writeFile(path: string, content: string, opts?: { exclusive?: boolean }): Promise<void>;
   /**
    * Absolute path of a File from a drop or file picker, or '' when it has no
    * path on disk. Replaces the non-standard File.path property, which Electron

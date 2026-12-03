@@ -28,8 +28,8 @@ const electronAPI: ElectronAPI = {
     return ipcRenderer.invoke('read-file-bytes', filePath);
   },
 
-  writeFile: async (filePath: string, content: string): Promise<void> => {
-    return ipcRenderer.invoke('write-file', filePath, content);
+  writeFile: async (filePath: string, content: string, opts?: { exclusive?: boolean }): Promise<void> => {
+    return ipcRenderer.invoke('write-file', filePath, content, opts);
   },
 
   minimizeWindow: async (): Promise<void> => {
