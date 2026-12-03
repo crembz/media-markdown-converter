@@ -5,7 +5,8 @@ import { convertImageToMarkdown, convertAudioToMarkdown, mergeUsage, UsageInfo }
 import { openPdfDocument } from './utils/pdf';
 import { pageSourceFromPdfDoc, singlePageSource, type PageSource } from './utils/pageSource';
 import { getFileKind, getAudioMimeType, type FileKind } from './utils/fileKind';
-import { interruptedNotice, PAGE_SEPARATOR, stripExtension, timestampedMarkdownName } from './utils/markdown';
+import { buildFrontmatter, interruptedNotice, PAGE_SEPARATOR, stripExtension, timestampedMarkdownName } from './utils/markdown';
+import { joinOutPath, resolveOutTarget, type OutTarget } from './utils/out-target';
 import {
   createOutcomes,
   markOutcome,
@@ -304,13 +305,21 @@ export default function App() {
    * land in `onlyIndices`.
    */
   const handleConvert = useCallback(async (_event?: unknown, onlyIndices?: number[]) => {
-    if (!config || !outputFolder) return;
+    if (!config) return;
+    // A 'source'-mode run with no folder set writes each .md next to its own
+    // source file (resolveOutTarget), so it needs no outputFolder; an
+    // explicit folder always wins, everything else keeps requiring one.
+    if (!outputFolder && config.outputMode !== 'source') return;
 
     abortControllerRef.current?.abort();
 
     const abortController = new AbortController();
     abortControllerRef.current = abortController;
     const strategy = conflictStrategyRef.current;
+    // Full paths (dir + name) of the targets the conflict sweep found —
+    // 'source'-mode batches scatter across directories, so a bare-name list
+    // could skip/rename the wrong job. Both the sweep and every membership
+    // check below build keys through joinOutPath(resolveOutTarget(...)).
     const existing = existingFilesRef.current;
     // Tracked locally rather than read back from the outcomes state, since
     // state updates aren't visible synchronously within this same closure.
@@ -318,12 +327,29 @@ export default function App() {
     // describe *this* run only, to pick done vs error.)
     let hadFailure = false;
 
+    // Provenance frontmatter for one job, composed at write time (never in
+    // llm.ts) so the abort-salvage write gets it too. Each field is gated by
+    // its own checkbox; `model` comes from the resolver matching the job's
+    // pipeline (audio may run on a different provider than vision), and
+    // `date` is captured at the moment of writing, not at run start.
+    const frontmatterFor = (job: ConversionJob): string => {
+      const fm = config.frontmatter;
+      if (!fm?.enabled) return '';
+      return buildFrontmatter({
+        source: fm.source ? (job.sourcePath ?? job.filename) : undefined,
+        model: fm.model
+          ? (job.kind === 'audio' ? resolveAudioSettings(config).model : resolveVisionSettings(config).model)
+          : undefined,
+        date: fm.date ? new Date().toISOString() : undefined,
+      });
+    };
+
     // Conflict-safe output name for a job, shared by the success path and the
     // abort-partial path so the two can never drift apart.
-    const targetNameFor = (baseName: string, mdName: string): string =>
-      strategy === 'rename' && existing.includes(mdName)
-        ? timestampedMarkdownName(baseName)
-        : mdName;
+    const targetNameFor = (job: ConversionJob, target: OutTarget): string =>
+      strategy === 'rename' && existing.includes(joinOutPath(target.dir, target.mdName))
+        ? timestampedMarkdownName(stripExtension(job.filename))
+        : target.mdName;
 
     // Live-preview focus (the rule is explained at the runPool call below):
     // exactly one job — the lowest-index RUNNING one — may touch the
@@ -357,22 +383,23 @@ export default function App() {
 
     /**
      * Abort mid-file: the text streamed so far is still worth keeping, so it
-     * gets written — flagged with `interruptedNotice()` — under the same
-     * conflict-safe name the success path would use. Counts as a converted
-     * outcome flagged `partial` — the old counters' semantics. A failed write
-     * throws to the caller, which then marks the job as failed instead.
+     * gets written — preceded by any enabled frontmatter and flagged with
+     * `interruptedNotice()` — under the same conflict-safe name the success
+     * path would use. Counts as a converted outcome flagged `partial` — the
+     * old counters' semantics. A failed write throws to the caller, which
+     * then marks the job as failed instead.
      */
-    const writeAbortedPartial = async (index: number, baseName: string, mdName: string, partial: string) => {
-      const text = partial + interruptedNotice();
-      await window.electronAPI.writeFile(`${outputFolder}/${targetNameFor(baseName, mdName)}`, text, {
+    const writeAbortedPartial = async (job: ConversionJob, target: OutTarget, partial: string) => {
+      const text = frontmatterFor(job) + partial + interruptedNotice();
+      await window.electronAPI.writeFile(joinOutPath(target.dir, targetNameFor(job, target)), text, {
         exclusive: strategy !== 'overwrite',
       });
       // Authoritative final value for this file: cancels queued deltas first
       // so a late rAF flush can't re-append text already included here. Only
       // while this job holds the preview — a background job's salvage must
       // not overwrite the focused job's text.
-      if (focus.index === index) setLiveOutputNow(text);
-      setOutcomes((prev) => markOutcome(prev, index, { status: 'converted', partial: true }));
+      if (focus.index === job.index) setLiveOutputNow(text);
+      setOutcomes((prev) => markOutcome(prev, job.index, { status: 'converted', partial: true }));
     };
 
     const jobs: ConversionJob[] = batchFiles.length > 0
@@ -461,11 +488,33 @@ export default function App() {
     const runJob = async (job: ConversionJob): Promise<void> => {
       if (abortController.signal.aborted) return;
 
-      const baseName = stripExtension(job.filename);
-      const mdName = `${baseName}.md`;
+      // Where this job's .md lands, resolved per job: a 'source'-mode batch
+      // scatters across directories, so every membership check and write
+      // below uses this job's own target — never a shared folder + name.
+      // Resolution failure (path-less source in 'source' mode, or no folder
+      // outside it) is a per-job failure carrying resolveOutTarget's
+      // user-facing message, raised before focus/streaming state is touched.
+      let target: OutTarget;
+      try {
+        target = resolveOutTarget({
+          filename: job.filename,
+          sourcePath: job.sourcePath,
+          config,
+          outputFolder,
+        });
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : `Could not resolve an output path for ${job.filename}`;
+        console.error(`Failed to resolve output path for ${job.filename}:`, err);
+        setOutcomes((prev) => markOutcome(prev, job.index, { status: 'failed', error: message }));
+        hadFailure = true;
+        return;
+      }
 
       // A skipped file never enters 'running' and never takes the focus.
-      if (strategy === 'skip' && existing.includes(mdName)) {
+      // Keys are full paths (exactly what the runWithConflictCheck sweep
+      // stored), so same-named outputs in different source directories
+      // can't collide.
+      if (strategy === 'skip' && existing.includes(joinOutPath(target.dir, target.mdName))) {
         setOutcomes((prev) => markOutcome(prev, job.index, { status: 'skipped' }));
         return;
       }
@@ -551,7 +600,7 @@ export default function App() {
             // the job as failed — it retries the write, then ends this
             // worker.
             if (result) {
-              await writeAbortedPartial(job.index, baseName, mdName, result);
+              await writeAbortedPartial(job, target, result);
             }
             return;
           }
@@ -563,7 +612,7 @@ export default function App() {
             throw new Error(`No text was produced for ${job.filename}`);
           }
 
-          const targetName = targetNameFor(baseName, mdName);
+          const targetName = targetNameFor(job, target);
 
           // Always awaited inside this try/catch: a failed write must land
           // as a failed outcome, never silently count as converted.
@@ -572,8 +621,9 @@ export default function App() {
           // appear at this path during the LLM round-trip (TOCTOU) — fail
           // the job on EEXIST instead of clobbering it. 'rename' already
           // picked a timestamped name, so an EEXIST under it is a genuine
-          // race.
-          await window.electronAPI.writeFile(`${outputFolder}/${targetName}`, result, {
+          // race. `frontmatterFor` is '' unless frontmatter is enabled, so
+          // default output stays byte-identical to before the feature.
+          await window.electronAPI.writeFile(joinOutPath(target.dir, targetName), frontmatterFor(job) + result, {
             exclusive: strategy !== 'overwrite',
           });
           setOutcomes((prev) => markOutcome(prev, job.index, { status: 'converted' }));
@@ -599,7 +649,7 @@ export default function App() {
           // counts as a failure; either way this worker is done, and the
           // pool's abort check keeps it from pulling another job.
           try {
-            await writeAbortedPartial(job.index, baseName, mdName, result);
+            await writeAbortedPartial(job, target, result);
           } catch (writeErr: unknown) {
             console.error(`Failed to write partial output for ${job.filename}:`, writeErr);
             setOutcomes((prev) => markOutcome(prev, job.index, { status: 'failed', error: message }));
@@ -685,32 +735,55 @@ export default function App() {
   }, [outputFolder]);
 
   /**
-   * The shared conflict-check flow (R2): sweep the output folder for the
-   * .md names this run would write, then start immediately or hand off to
-   * the conflict dialog. `indices` scopes both the sweep and the run — the
+   * The shared conflict-check flow (R2): sweep the targets this run would
+   * write for existing .md files, then start immediately or hand off to the
+   * conflict dialog. `indices` scopes both the sweep and the run — the
    * plain Convert button passes nothing, 'Retry failed only' passes the
    * failed job indices. When the dialog opens, the scoping rides in
    * retryIndicesRef because startWithStrategy fires before state is visible.
+   *
+   * Each entry resolves through resolveOutTarget before checking, so a
+   * 'source'-mode batch sweeps each file's own directory (keys are full
+   * paths, deduplicated — the same keys runJob's skip/rename checks use).
+   * Like handleConvert, a 'source' run needs no outputFolder; anything else
+   * still refuses to start without one.
    */
   const runWithConflictCheck = useCallback(async (indices?: number[]) => {
     if (typeof window.electronAPI === 'undefined') return;
-    if (!outputFolder) return;
+    if (!config) return;
+    if (!outputFolder && config.outputMode !== 'source') return;
 
     retryIndicesRef.current = indices ?? null;
 
-    const targets: Array<{ index: number; mdName: string }> = batchFiles.length > 0
-      ? batchFiles.flatMap((f, i) => (f ? [{ index: i, mdName: `${stripExtension(f.filename)}.md` }] : []))
-      : currentFilename ? [{ index: 0, mdName: `${stripExtension(currentFilename)}.md` }] : [];
+    const sources: Array<{ index: number; filename: string; sourcePath?: string }> =
+      batchFiles.length > 0
+        ? batchFiles.flatMap((f, i) => (f ? [{ index: i, filename: f.filename, sourcePath: f.filePath }] : []))
+        : currentFilename
+          ? [{ index: 0, filename: currentFilename, sourcePath: currentSourcePath ?? undefined }]
+          : [];
 
-    const targetFiles = (indices
-      ? targets.filter((t) => indices.includes(t.index))
-      : targets
-    ).map((t) => t.mdName);
+    const sweepPaths = new Set<string>();
+    for (const s of sources) {
+      if (indices && !indices.includes(s.index)) continue;
+      try {
+        const target = resolveOutTarget({
+          filename: s.filename,
+          sourcePath: s.sourcePath,
+          config,
+          outputFolder,
+        });
+        sweepPaths.add(joinOutPath(target.dir, target.mdName));
+      } catch {
+        // No target to check (path-less source in 'source' mode) — nothing
+        // can exist at a path we can't name. runJob fails the job with
+        // resolveOutTarget's own message when the run starts.
+      }
+    }
 
     const existing: string[] = [];
-    for (const filename of targetFiles) {
-      if (await window.electronAPI.fileExists(`${outputFolder}/${filename}`)) {
-        existing.push(filename);
+    for (const path of sweepPaths) {
+      if (await window.electronAPI.fileExists(path)) {
+        existing.push(path);
       }
     }
 
@@ -721,7 +794,7 @@ export default function App() {
     }
 
     await handleConvert(undefined, indices);
-  }, [outputFolder, batchFiles, currentFilename, handleConvert]);
+  }, [config, outputFolder, batchFiles, currentFilename, currentSourcePath, handleConvert]);
 
   const handleConvertWithFolder = useCallback(
     () => runWithConflictCheck(),
@@ -925,6 +998,7 @@ export default function App() {
         filesSkipped={totals.skipped}
         filesFailed={totals.failed}
         outputFolder={outputFolder}
+        outputMode={config?.outputMode}
         showConflictDialog={showConflictDialog}
         activeModel={activeModel}
         usageInfo={usageInfo}
@@ -948,7 +1022,7 @@ export default function App() {
           <div className="modal conflict-dialog" onClick={(e) => e.stopPropagation()}>
             <h2 className="conflict-dialog__title">Existing files found</h2>
             <p className="conflict-dialog__text">
-              The following files already exist in the output folder:
+              The following output files already exist:
             </p>
             <ul className="conflict-dialog__list">
               {existingFiles.map(f => (

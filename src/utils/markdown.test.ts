@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PAGE_SEPARATOR, interruptedNotice, stripExtension, timestampedMarkdownName } from './markdown';
+import { PAGE_SEPARATOR, buildFrontmatter, interruptedNotice, stripExtension, timestampedMarkdownName } from './markdown';
 
 describe('stripExtension', () => {
   it('drops the final extension', () => {
@@ -36,6 +36,62 @@ describe('timestampedMarkdownName', () => {
 describe('PAGE_SEPARATOR', () => {
   it('is a markdown thematic break padded by blank lines', () => {
     expect(PAGE_SEPARATOR).toBe('\n\n---\n\n');
+  });
+});
+
+describe('buildFrontmatter', () => {
+  it('returns empty string for an empty field set', () => {
+    expect(buildFrontmatter({})).toBe('');
+    expect(buildFrontmatter({ source: '', model: '', date: '' })).toBe('');
+    expect(buildFrontmatter({ source: undefined, model: undefined, date: undefined })).toBe('');
+  });
+
+  it('emits a fenced YAML block in fixed key order, followed by a blank line', () => {
+    expect(buildFrontmatter({
+      source: '/home/alex/notes.png',
+      model: 'gpt-4o',
+      date: '2026-12-04T10:00:00.000Z',
+    })).toBe('---\nsource: "/home/alex/notes.png"\nmodel: "gpt-4o"\ndate: "2026-12-04T10:00:00.000Z"\n---\n\n');
+  });
+
+  it('omits fields without values but keeps the rest', () => {
+    expect(buildFrontmatter({ model: 'gpt-4o' })).toBe('---\nmodel: "gpt-4o"\n---\n\n');
+    expect(buildFrontmatter({ date: '2026-12-04T10:00:00.000Z' })).toBe('---\ndate: "2026-12-04T10:00:00.000Z"\n---\n\n');
+  });
+
+  it('quotes values so injection-hostile filenames cannot break out of the scalar', () => {
+    // A filename carrying a quote, a colon+space (new YAML key) and a fake
+    // fence line must stay ONE quoted scalar on ONE YAML line.
+    const evil = 'x"\nmodel: "pwned\n---\nname.png';
+    const block = buildFrontmatter({ source: evil });
+    const sourceLine = block.split('\n').find((l) => l.startsWith('source: '));
+    expect(sourceLine).toBeDefined();
+    // Round-trip: the double-quoted scalar decodes to the original name, and
+    // it is the ONLY key the block declares.
+    expect(JSON.parse(sourceLine!.slice('source: '.length))).toBe(evil);
+    expect(block.split('\n').filter((l) => /^[a-z]+: /.test(l))).toEqual(['source: ' + JSON.stringify(evil)]);
+  });
+
+  it('escapes embedded double quotes and backslashes', () => {
+    expect(buildFrontmatter({ source: 'C:\\notes\\say "hi".png' })).toBe(
+      '---\nsource: "C:\\\\notes\\\\say \\"hi\\".png"\n---\n\n',
+    );
+  });
+
+  it('escapes newlines and tabs inside a value', () => {
+    const block = buildFrontmatter({ source: 'a\nb\tc\r.png' });
+    expect(block).toBe('---\nsource: "a\\nb\\tc\\r.png"\n---\n\n');
+    // fence, ONE key line (the escaped value adds no lines), fence, then the
+    // closing fence's newline and the blank line's newline — split yields a
+    // trailing '' for each newline the string ends with, hence 5 entries.
+    expect(block.split('\n')).toHaveLength(5);
+  });
+
+  it('prefixes a body without touching it', () => {
+    const doc = buildFrontmatter({ model: 'gpt-4o' }) + 'Hello **world**';
+    expect(doc).toBe('---\nmodel: "gpt-4o"\n---\n\nHello **world**');
+    // Disabled frontmatter ('') leaves the body byte-identical.
+    expect(buildFrontmatter({}) + 'Hello **world**').toBe('Hello **world**');
   });
 });
 

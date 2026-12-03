@@ -1,5 +1,5 @@
 import React, { memo } from 'react';
-import { UsageInfo } from '../services/llm';
+import { estimateCost, UsageInfo } from '../services/llm';
 
 interface StatusBarProps {
   isProcessing: boolean;
@@ -16,6 +16,9 @@ interface StatusBarProps {
   filesSkipped: number;
   filesFailed: number;
   outputFolder: string | null;
+  /** Mirrors App's convert gate: 'source' mode writes next to each source
+   *  file, so a run is possible with no outputFolder set. */
+  outputMode?: 'fixed' | 'source';
   showConflictDialog: boolean;
   activeModel: string | null;
   usageInfo: UsageInfo | null;
@@ -103,6 +106,7 @@ function StatusBar({
   filesSkipped,
   filesFailed,
   outputFolder,
+  outputMode,
   showConflictDialog,
   activeModel,
   usageInfo,
@@ -110,6 +114,10 @@ function StatusBar({
   onRetryFailed,
   onOpenFolder,
 }: StatusBarProps): React.ReactElement {
+  // 'source' mode with no folder set writes each .md next to its own source
+  // file, so the folder requirement (button + ready text) drops away — the
+  // mirror of App's handleConvert / runWithConflictCheck gates.
+  const saveNextToSource = outputMode === 'source';
   // Every branch below assigns both, so no initialiser is needed — the `''`
   // one was dead in every path.
   let statusClass: string;
@@ -145,8 +153,11 @@ function StatusBar({
   } else if (!hasImage) {
     statusContent = 'Ready — upload an image or PDF to convert';
     statusClass = '';
-  } else if (!outputFolder) {
+  } else if (!outputFolder && !saveNextToSource) {
     statusContent = 'Ready to convert — Set output folder in Settings';
+    statusClass = '';
+  } else if (!outputFolder) {
+    statusContent = 'Ready to convert — saving next to each source file';
     statusClass = '';
   } else {
     const displayPath = outputFolder.split(/[\\/]/).pop() || outputFolder;
@@ -155,6 +166,10 @@ function StatusBar({
   }
 
   const usageText = usageInfo ? formatUsage(usageInfo) : null;
+  // Static price-table estimate for the run's token counts (lane P's
+  // estimateCost); null for models with no known price, and rendered only
+  // when non-null. Reuses the usage span's class — no new CSS.
+  const costEstimate = usageInfo && activeModel ? estimateCost(usageInfo, activeModel) : null;
 
   return (
     <div className="status-bar">
@@ -167,6 +182,7 @@ function StatusBar({
         <span className="status-bar__model" title={usageText ? 'Model in use, and token usage for the last conversion' : 'Model in use'}>
           {activeModel}
           {usageText && <span className="status-bar__usage"> · {usageText}</span>}
+          {costEstimate && <span className="status-bar__usage"> · est. ${costEstimate.usd.toFixed(4)}</span>}
         </span>
       )}
 
@@ -175,7 +191,7 @@ function StatusBar({
           <button
             className="btn-primary"
             onClick={onConvertWithFolder}
-            disabled={!hasConfig || !hasImage || !outputFolder || batchStatus === 'done'}
+            disabled={!hasConfig || !hasImage || (!outputFolder && !saveNextToSource) || batchStatus === 'done'}
           >
             Convert
           </button>
