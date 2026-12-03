@@ -1,4 +1,6 @@
-import { useRef, useEffect, useState, useCallback, memo } from 'react';
+import { useRef, useEffect, useState, useCallback, useMemo, memo } from 'react';
+import ReactMarkdown from 'react-markdown';
+import '../styles.preview.css';
 
 interface LiveOutputPanelProps {
   currentFile: string;
@@ -15,6 +17,9 @@ interface LiveOutputPanelProps {
   isComplete: boolean;
 }
 
+/** Header view toggle: raw stream text vs rendered markdown (PLAN-FEATURES.md L). */
+type ViewMode = 'raw' | 'preview';
+
 function LiveOutputPanel({
   currentFile,
   currentFileIndex,
@@ -25,8 +30,10 @@ function LiveOutputPanel({
   isComplete,
 }: LiveOutputPanelProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const previewRef = useRef<HTMLDivElement>(null);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [copied, setCopied] = useState(false);
+  const [mode, setMode] = useState<ViewMode>('raw');
 
   useEffect(() => {
     if (textareaRef.current) {
@@ -34,12 +41,22 @@ function LiveOutputPanel({
     }
   }, [output]);
 
+  // Keep the rendered preview pinned to the growing tail while streaming. Not
+  // once complete, so switching to Preview on a finished document starts at
+  // the top instead of jumping to the end.
+  useEffect(() => {
+    if (mode === 'preview' && !isComplete && previewRef.current) {
+      previewRef.current.scrollTop = previewRef.current.scrollHeight;
+    }
+  }, [output, mode, isComplete]);
+
   // Clear the pending "Copied!" reset on unmount, so it can't fire a state
   // update against an unmounted component.
   useEffect(() => () => {
     if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current);
   }, []);
 
+  // Always copies the raw markdown source, in both view modes.
   const handleCopy = useCallback(async () => {
     try {
       await navigator.clipboard.writeText(output);
@@ -50,6 +67,20 @@ function LiveOutputPanel({
       // ignore
     }
   }, [output]);
+
+  // Re-parsed only when the (already coalesced upstream) output string
+  // changes, and only while Preview is open — Raw never pays for markdown
+  // parsing during streaming. No rehype-raw is configured on purpose: model
+  // output is untrusted, so raw HTML in it renders as literal text.
+  const preview = useMemo(
+    () => (mode === 'preview' ? <ReactMarkdown>{output}</ReactMarkdown> : null),
+    [output, mode],
+  );
+
+  const modeToggleClass = (view: ViewMode) =>
+    `live-output-panel__mode-toggle-btn${
+      mode === view ? ' live-output-panel__mode-toggle-btn--active' : ''
+    }`;
 
   const isSingleImage = totalFiles === 0;
 
@@ -69,14 +100,38 @@ function LiveOutputPanel({
             </span>
           )}
         </div>
-        <button
-          type="button"
-          className="btn-secondary live-output-panel__copy"
-          onClick={handleCopy}
-          disabled={output.length === 0}
-        >
-          {copied ? 'Copied!' : 'Copy'}
-        </button>
+        <div className="live-output-panel__actions">
+          <div
+            className="live-output-panel__mode-toggle"
+            role="group"
+            aria-label="Output view mode"
+          >
+            <button
+              type="button"
+              className={modeToggleClass('raw')}
+              aria-pressed={mode === 'raw'}
+              onClick={() => setMode('raw')}
+            >
+              Raw
+            </button>
+            <button
+              type="button"
+              className={modeToggleClass('preview')}
+              aria-pressed={mode === 'preview'}
+              onClick={() => setMode('preview')}
+            >
+              Preview
+            </button>
+          </div>
+          <button
+            type="button"
+            className="btn-secondary live-output-panel__copy"
+            onClick={handleCopy}
+            disabled={output.length === 0}
+          >
+            {copied ? 'Copied!' : 'Copy'}
+          </button>
+        </div>
       </div>
 
       <div className="live-output-panel__progress">
@@ -95,13 +150,25 @@ function LiveOutputPanel({
         />
       </div>
 
-      <textarea
-        ref={textareaRef}
-        className="live-output-panel__output"
-        value={output}
-        readOnly
-        placeholder="Converted text will appear here..."
-      />
+      {mode === 'raw' ? (
+        <textarea
+          ref={textareaRef}
+          className="live-output-panel__output"
+          value={output}
+          readOnly
+          placeholder="Converted text will appear here..."
+        />
+      ) : (
+        <div ref={previewRef} className="live-output-panel__preview">
+          {output.length === 0 ? (
+            <p className="live-output-panel__preview-empty">
+              Converted text will appear here...
+            </p>
+          ) : (
+            preview
+          )}
+        </div>
+      )}
     </div>
   );
 }

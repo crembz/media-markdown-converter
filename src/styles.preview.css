@@ -1,0 +1,164 @@
+/* ── Live preview lane (PLAN-FEATURES.md L) ────────────────────────────────
+   Raw ⇄ Preview toggle and rendered-markdown typography for LiveOutputPanel.
+   Deliberately NOT in styles.css (parallel-lane ownership); imported by
+   src/components/LiveOutputPanel.tsx. Colours follow the C4 rule: every value
+   resolves through the :root tokens in styles.css or color-mix() over them —
+   no fresh literals, no rgba(). */
+
+.live-output-panel__actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}
+
+.live-output-panel__mode-toggle {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  background-color: var(--bg-sunken);
+  border: 1px solid var(--surface);
+  border-radius: 6px;
+}
+
+.live-output-panel__mode-toggle-btn {
+  padding: 0.2rem 0.6rem;
+  font-size: 0.75rem;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.live-output-panel__mode-toggle-btn:hover:not(.live-output-panel__mode-toggle-btn--active) {
+  color: var(--text);
+  background-color: color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+.live-output-panel__mode-toggle-btn--active {
+  background-color: var(--surface);
+  color: var(--text);
+}
+
+/* Rendered-markdown surface: scrollable flex child like the raw textarea. */
+.live-output-panel__preview {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 1rem;
+  font-size: 0.9rem;
+  line-height: 1.6;
+  color: var(--text);
+  overflow-wrap: break-word;
+}
+
+.live-output-panel__preview-empty {
+  color: color-mix(in srgb, var(--text-muted) 55%, transparent);
+}
+
+/* Block spacing (the global reset zeroes every margin/padding). */
+.live-output-panel__preview > * + * {
+  margin-top: 0.85rem;
+}
+
+.live-output-panel__preview h1,
+.live-output-panel__preview h2,
+.live-output-panel__preview h3,
+.live-output-panel__preview h4,
+.live-output-panel__preview h5,
+.live-output-panel__preview h6 {
+  color: var(--text);
+  line-height: 1.3;
+}
+
+.live-output-panel__preview h1 {
+  font-size: 1.25rem;
+  padding-bottom: 0.3rem;
+  border-bottom: 1px solid var(--surface);
+}
+
+.live-output-panel__preview h2 {
+  font-size: 1.1rem;
+  padding-bottom: 0.25rem;
+  border-bottom: 1px solid var(--surface);
+}
+
+.live-output-panel__preview h3 {
+  font-size: 1rem;
+}
+
+.live-output-panel__preview a {
+  color: var(--accent);
+}
+
+.live-output-panel__preview a:hover {
+  color: var(--accent-hover);
+  text-decoration: underline;
+}
+
+.live-output-panel__preview code {
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  background-color: color-mix(in srgb, var(--surface) 70%, transparent);
+  font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
+  font-size: 0.85em;
+  color: var(--text);
+}
+
+.live-output-panel__preview pre {
+  padding: 0.75rem;
+  border: 1px solid var(--surface);
+  border-radius: 6px;
+  background-color: var(--bg);
+  overflow-x: auto;
+}
+
+.live-output-panel__preview pre code {
+  padding: 0;
+  background: transparent;
+  font-size: 0.8rem;
+}
+
+.live-output-panel__preview blockquote {
+  padding-left: 0.75rem;
+  border-left: 3px solid var(--border);
+  color: var(--text-muted);
+}
+
+.live-output-panel__preview ul,
+.live-output-panel__preview ol {
+  padding-left: 1.5rem;
+}
+
+.live-output-panel__preview li + li {
+  margin-top: 0.25rem;
+}
+
+.live-output-panel__preview table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.live-output-panel__preview th,
+.live-output-panel__preview td {
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--surface);
+  text-align: left;
+}
+
+.live-output-panel__preview th {
+  background-color: var(--surface);
+  color: var(--text);
+}
+
+.live-output-panel__preview hr {
+  border: none;
+  border-top: 1px solid var(--surface);
+}
+
+.live-output-panel__preview img {
+  max-width: 100%;
+}
