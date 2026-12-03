@@ -6,6 +6,8 @@ import {
   chunkSecondsForContext,
   chunkTextDelta,
   convertAudioToMarkdown,
+  convertImageToMarkdown,
+  fetchWithRetry,
   formatMistralTranscript,
   formatTimestamp,
   getInputAudioFormat,
@@ -471,5 +473,359 @@ describe('convertAudioToMarkdown (openai-compatible)', () => {
     stubTranscriptionFetch(null, 400, '{"error":{"code":400,"message":"request (6250 tokens) exceeds the available context size (4096 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":6250,"n_ctx":4096}}');
 
     await expect(transcribe(configWith({}))).rejects.toThrow(/exceeds the available context size/);
+  });
+});
+
+// ─── Wave 1: retry with exponential backoff ──────────────────────────────
+describe('fetchWithRetry', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const ok = (body = 'ok') => new Response(body, { status: 200 });
+
+  it('retries a 429 and waits exactly the Retry-After seconds', async () => {
+    const delays: number[] = [];
+    let calls = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls += 1;
+      return calls === 1
+        ? new Response('busy', { status: 429, headers: { 'Retry-After': '2' } })
+        : ok('recovered');
+    }));
+
+    const res = await fetchWithRetry('https://api.test/x', {}, 'test API', {
+      sleep: async (ms: number) => { delays.push(ms); },
+    });
+    // Server-provided delay wins over the exponential ladder, unjittered.
+    expect(delays).toEqual([2000]);
+    expect(calls).toBe(2);
+    expect(await res.text()).toBe('recovered');
+  });
+
+  it('parses an HTTP-date Retry-After', async () => {
+    const delays: number[] = [];
+    // toUTCString floors to whole seconds, so the parsed wait lands within a
+    // second under the target.
+    const header = new Date(Date.now() + 45_000).toUTCString();
+    let calls = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls += 1;
+      return calls === 1
+        ? new Response('', { status: 503, headers: { 'Retry-After': header } })
+        : ok();
+    }));
+
+    await fetchWithRetry('https://api.test/x', {}, 'test API', {
+      sleep: async (ms: number) => { delays.push(ms); },
+    });
+    expect(delays).toHaveLength(1);
+    expect(delays[0]).toBeGreaterThan(43_000);
+    expect(delays[0]).toBeLessThanOrEqual(45_000);
+  });
+
+  it('clamps an absurd Retry-After to 60s', async () => {
+    const delays: number[] = [];
+    let calls = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls += 1;
+      return calls === 1
+        ? new Response('', { status: 503, headers: { 'Retry-After': '999999' } })
+        : ok();
+    }));
+
+    await fetchWithRetry('https://api.test/x', {}, 'test API', {
+      sleep: async (ms: number) => { delays.push(ms); },
+    });
+    expect(delays).toEqual([60_000]);
+  });
+
+  it('retries network rejections with jittered exponential backoff', async () => {
+    const delays: number[] = [];
+    let calls = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls += 1;
+      if (calls <= 2) throw new TypeError('Failed to fetch');
+      return ok('recovered');
+    }));
+
+    const res = await fetchWithRetry('https://api.test/x', {}, 'test API', {
+      sleep: async (ms: number) => { delays.push(ms); },
+      // Pinned jitter → the delays are the raw exponential ladder (500ms base).
+      random: () => 1,
+    });
+
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe('recovered'); // returned UNCONSUMED
+    expect(calls).toBe(3);
+    expect(delays).toEqual([500, 1000]);
+  });
+
+  it('gives up after the attempt budget and hands the last response back unconsumed', async () => {
+    let calls = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls += 1;
+      return new Response('boom', { status: 500 });
+    }));
+
+    const res = await fetchWithRetry('https://api.test/x', {}, 'test API', {
+      sleep: async () => {},
+      random: () => 1,
+    });
+
+    expect(calls).toBe(3); // default 3-attempt budget
+    expect(res.status).toBe(500);
+    expect(res.bodyUsed).toBe(false); // callers own the body / their own error shape
+    expect(await res.text()).toBe('boom');
+  });
+
+  it('never retries AbortError and passes it through unwrapped', async () => {
+    // App.tsx detects abort by the exact abort message, so the very same error
+    // object must arrive at the caller untouched.
+    const abortError = new Error('The operation was aborted');
+    abortError.name = 'AbortError';
+    let calls = 0;
+    const sleep = vi.fn(async () => {});
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls += 1;
+      throw abortError;
+    }));
+
+    await expect(fetchWithRetry('https://api.test/x', {}, 'test API', { sleep })).rejects.toBe(abortError);
+    expect(calls).toBe(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('races the AbortSignal during a backoff sleep and fails immediately', async () => {
+    // Real abortableSleep under fake timers: if the sleep did not race the
+    // signal, the awaited rejection below would never settle.
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      let calls = 0;
+      vi.stubGlobal('fetch', vi.fn(async () => {
+        calls += 1;
+        return new Response('again', { status: 502 });
+      }));
+
+      const pending = fetchWithRetry('https://api.test/x', { signal: controller.signal }, 'test API', { random: () => 1 });
+      await vi.advanceTimersByTimeAsync(100); // inside the 500ms first backoff
+      expect(calls).toBe(1);
+
+      controller.abort();
+      await expect(pending).rejects.toBe(controller.signal.reason); // abort reason verbatim
+      expect(calls).toBe(1); // sleep rejected → second attempt never dispatched
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('zero-delta stream retry (streamGemini via convertImageToMarkdown)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const IMAGE = 'data:image/png;base64,aGk=';
+
+  function geminiConfig(): AppConfig {
+    return { ...getDefaultConfig('gemini'), apiKey: 'gemini-test-key' };
+  }
+
+  const sseBody = (...texts: string[]): string =>
+    texts.map((t) => `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: t }] } }] })}\n\n`).join('')
+    + 'data: [DONE]\n\n';
+
+  const sse = (body: string) =>
+    new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+
+  it('retries a stream that died before its first delta and emits no duplicate onChunk', async () => {
+    let calls = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        // Connect 200, body dead before any event: zero deltas emitted.
+        return new Response(new ReadableStream({
+          start(c) { c.error(new Error('upstream reset')); },
+        }));
+      }
+      return sse(sseBody('Hello.'));
+    }));
+
+    const onChunk = vi.fn();
+    const result = await convertImageToMarkdown(geminiConfig(), IMAGE, onChunk, new AbortController().signal);
+
+    expect(result).toBe('Hello.');
+    expect(onChunk).toHaveBeenCalledTimes(1);
+    expect(onChunk).toHaveBeenCalledWith('Hello.');
+    expect(calls).toBe(2);
+  });
+
+  it('does not retry once a delta has been emitted', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(new ReadableStream({
+        // error() from start() would drop the queued chunk; pull() fires only
+        // once the reader has consumed it and asks for more.
+        start(c) {
+          c.enqueue(new TextEncoder().encode(sseBody('Partial')));
+        },
+        pull(c) {
+          c.error(new Error('upstream reset'));
+        },
+      })),
+    ));
+
+    const onChunk = vi.fn();
+    // App's live preview coalesces deltas into one shared buffer — a second
+    // attempt would double-append, so the file just fails as before.
+    await expect(
+      convertImageToMarkdown(geminiConfig(), IMAGE, onChunk, new AbortController().signal),
+    ).rejects.toThrow('upstream reset');
+    expect(onChunk).toHaveBeenCalledTimes(1);
+    expect(onChunk).toHaveBeenCalledWith('Partial');
+  });
+});
+
+describe('retry wiring (audio transcription endpoints)', () => {
+  const AUDIO_BASE64 = btoa('sample audio bytes');
+  const LLAMA_OVERFLOW_BODY = '{"error":{"code":400,"message":"request (6250 tokens) exceeds the available context size (4096 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":6250,"n_ctx":4096}}';
+
+  interface FetchCall {
+    url: string;
+    init: RequestInit;
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function configWith(overrides: Partial<AppConfig>): AppConfig {
+    return {
+      ...getDefaultConfig('openai-compatible'),
+      apiKey: 'vision-key',
+      model: 'vision-chat-model',
+      audioProvider: 'openai-compatible',
+      audioModel: 'ggml-large-v3',
+      audioBaseUrl: 'http://127.0.0.1:9999/v1',
+      ...overrides,
+    };
+  }
+
+  const transcribe = (config: AppConfig, onChunk: (text: string) => void = () => {}) =>
+    convertAudioToMarkdown(config, AUDIO_BASE64, 'audio/mpeg', onChunk, new AbortController().signal);
+
+  const trackFetch = (respond: () => Response): FetchCall[] => {
+    const calls: FetchCall[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
+      calls.push({ url: String(input), init: init ?? {} });
+      return respond();
+    }));
+    return calls;
+  };
+
+  it('caps transcription POSTs at 2 attempts and keeps the API-error message shape unchanged', async () => {
+    const calls = trackFetch(() => new Response('boom', { status: 500 }));
+
+    // fetchWithRetry returns the final response UNCONSUMED, so the caller's
+    // "API error (500)" message — which tests and error-matching code depend
+    // on — keeps its exact pre-retry shape.
+    await expect(transcribe(configWith({}))).rejects.toThrow(/^OpenAI-compatible transcription API error \(500\): boom$/);
+    expect(calls).toHaveLength(2); // TRANSCRIPTION_RETRY, not the default 3
+  });
+
+  it('never retries the context-overflow 400 — its body reaches the classifier in one piece', async () => {
+    const calls = trackFetch(() => new Response(LLAMA_OVERFLOW_BODY, { status: 400 }));
+
+    // No window stub → CLI shape: the overflow just rethrows.
+    const err = await transcribe(configWith({})).then(
+      () => null,
+      (e: unknown) => e as Error,
+    );
+    expect(err).not.toBeNull();
+    expect((err as Error).name).toBe('TranscriptionContextOverflowError');
+    expect(calls).toHaveLength(1); // 400s are not retryable — no upload burned
+  });
+
+  it('exhausts on a dead server with the wrapped network message unchanged', async () => {
+    const calls = trackFetch(() => {
+      throw new TypeError('Failed to fetch');
+    });
+
+    await expect(transcribe(configWith({}))).rejects.toThrow(
+      /^Network request to OpenAI-compatible transcription API failed \(http:\/\/127\.0\.0\.1:9999\/v1\/audio\/transcriptions\)/,
+    );
+    expect(calls).toHaveLength(2);
+  });
+});
+
+describe('per-chunk retry (OpenRouter ffmpeg chunks)', () => {
+  const AUDIO_BASE64 = btoa('sample audio bytes');
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('retries only the failed chunk POST, once, inside the loop — deltas stay ordered', async () => {
+    const chatReject = () =>
+      new Response(JSON.stringify({ error: { message: 'This model is only available via the /v1/audio/transcriptions endpoint' } }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    const transcript = (text: string) =>
+      new Response(JSON.stringify({ text }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    const responders: Array<() => Response> = [
+      // Chat-first attempts 1 and 2 (the zero-delta wrapper spends one retry on
+      // the endpoint-rejection before the fallback regex takes over).
+      chatReject, chatReject,
+      // chunk 1: 500 → success on its one in-loop retry.
+      () => new Response('nope', { status: 500 }),
+      () => transcript('First.'),
+      // chunk 2: succeeds first try.
+      () => transcript('Second.'),
+      // chunk 3: 429 → success on its retry.
+      () => new Response('slow down', { status: 429 }),
+      () => transcript('Third.'),
+    ];
+    let n = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => responders[n++]()));
+
+    const splitAudioFile = vi.fn(async (_p: string, _s: number) => ({
+      dir: '/tmp/mmc-audio-test',
+      files: ['/tmp/c0.mp3', '/tmp/c1.mp3', '/tmp/c2.mp3'],
+    }));
+    const cleanup = vi.fn(async () => {});
+    vi.stubGlobal('window', {
+      electronAPI: {
+        splitAudioFile,
+        splitAudio: vi.fn(),
+        readFileAsBase64: vi.fn(async () => `data:audio/mpeg;base64,${AUDIO_BASE64}`),
+        cleanupTempDir: cleanup,
+      },
+    });
+
+    const onChunk = vi.fn();
+    const config: AppConfig = {
+      ...getDefaultConfig('openai'),
+      apiKey: 'vision-key',
+      model: 'vision-chat-model',
+      audioProvider: 'openrouter',
+      audioModel: 'openai/gpt-transcribe',
+      audioApiKey: 'or-key',
+      audioBaseUrl: 'https://openrouter.ai/api/v1',
+    };
+
+    const result = await convertAudioToMarkdown(
+      config, AUDIO_BASE64, 'audio/mpeg', onChunk,
+      new AbortController().signal, undefined, undefined, '/home/alex/talk.mp3',
+    );
+
+    // The LOOP never retried despite two chunk POSTs failing: exactly one split
+    // IPC, and each delta emitted once, in order, with the chunkTextDelta space.
+    expect(splitAudioFile).toHaveBeenCalledTimes(1);
+    expect(splitAudioFile).toHaveBeenCalledWith('/home/alex/talk.mp3', 300);
+    expect(onChunk.mock.calls).toEqual([['First.'], [' Second.'], [' Third.']]);
+    expect(result).toBe('First. Second. Third.');
+    expect(n).toBe(7); // 2 chat + (500,retry) + ok + (429,retry)
+    expect(cleanup).toHaveBeenCalledWith('/tmp/mmc-audio-test');
   });
 });
