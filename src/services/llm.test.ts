@@ -3,13 +3,16 @@ import type { AppConfig } from '../types';
 import { getDefaultConfig } from './providerDefaults';
 import {
   buildTranscriptionUrl,
+  chunkSecondsForContext,
   chunkTextDelta,
   convertAudioToMarkdown,
   formatMistralTranscript,
   formatTimestamp,
   getInputAudioFormat,
   mergeUsage,
+  needsAudioTranscode,
   paragraphFormatFlatTranscript,
+  parseContextOverflow,
   type UsageInfo,
 } from './llm';
 
@@ -49,6 +52,56 @@ describe('getInputAudioFormat', () => {
   it('passes other subtypes through rather than blocking them client-side', () => {
     expect(getInputAudioFormat('audio/flac')).toBe('flac');
     expect(getInputAudioFormat('audio/ogg')).toBe('ogg');
+  });
+});
+
+describe('needsAudioTranscode', () => {
+  it('passes through the formats llama.cpp-family servers decode natively', () => {
+    expect(needsAudioTranscode('audio/mpeg')).toBe(false);
+    expect(needsAudioTranscode('audio/wav')).toBe(false);
+    expect(needsAudioTranscode('audio/flac')).toBe(false);
+  });
+
+  it('flags the formats they reject with a 400 without ffmpeg on the server', () => {
+    expect(needsAudioTranscode('audio/mp4')).toBe(true);
+    expect(needsAudioTranscode('audio/aac')).toBe(true);
+    expect(needsAudioTranscode('audio/ogg')).toBe(true);
+    expect(needsAudioTranscode('audio/webm')).toBe(true);
+  });
+});
+
+describe('parseContextOverflow', () => {
+  // Verbatim body from llama.cpp b1294 serving Qwen3-ASR with -c 4096.
+  const LLAMA_CPP_BODY = '{"error":{"code":400,"message":"request (6250 tokens) exceeds the available context size (4096 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":6250,"n_ctx":4096}}';
+
+  it('recognizes the llama.cpp overflow 400 and extracts n_ctx', () => {
+    expect(parseContextOverflow(LLAMA_CPP_BODY)).toEqual({ nCtx: 4096 });
+  });
+
+  it('still matches on the message alone when type/n_ctx fields are absent', () => {
+    expect(parseContextOverflow('{"error":{"message":"request exceeds the available context size"}}')).toEqual({ nCtx: undefined });
+  });
+
+  it('ignores unrelated 400 bodies and non-JSON error pages', () => {
+    expect(parseContextOverflow('{"error":{"code":400,"message":"Failed to load image or audio file","type":"invalid_request_error"}}')).toBeNull();
+    expect(parseContextOverflow('<html>502 Bad Gateway</html>')).toBeNull();
+    expect(parseContextOverflow('')).toBeNull();
+  });
+});
+
+describe('chunkSecondsForContext', () => {
+  it('sizes chunks at 60% of the reported context over the measured 12.5 audio tokens/s', () => {
+    expect(chunkSecondsForContext(4096)).toBe(196);
+    expect(chunkSecondsForContext(8192)).toBe(300); // 393s, capped by the upload budget
+  });
+
+  it('defaults to the OpenRouter chunk length when the server reports nothing', () => {
+    expect(chunkSecondsForContext(undefined)).toBe(300);
+    expect(chunkSecondsForContext(0)).toBe(300);
+  });
+
+  it('never goes below a floor even for absurdly small contexts', () => {
+    expect(chunkSecondsForContext(128)).toBe(30);
   });
 });
 
@@ -204,12 +257,12 @@ describe('convertAudioToMarkdown (openai-compatible)', () => {
     };
   }
 
-  function stubTranscriptionFetch(body: unknown): FetchCall[] {
+  function stubTranscriptionFetch(body: unknown, status = 200, raw?: string): FetchCall[] {
     const calls: FetchCall[] = [];
     vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
       calls.push({ url: String(input), init: init ?? {} });
-      return new Response(JSON.stringify(body), {
-        status: 200,
+      return new Response(raw ?? JSON.stringify(body), {
+        status,
         headers: { 'Content-Type': 'application/json' },
       });
     }));
@@ -320,5 +373,103 @@ describe('convertAudioToMarkdown (openai-compatible)', () => {
         baseUrl: 'https://api.anthropic.com',
       })),
     ).resolves.toBe('Done.');
+  });
+
+  it('re-encodes a format the server cannot decode (m4a) to mp3 before upload', async () => {
+    // The server-side reality this guards: llama.cpp-family ASR servers only
+    // decode wav/mp3/flac and answer a 400 for aac/ogg uploads. The app's
+    // bundled ffmpeg (reached over the split-audio IPC) must run first.
+    const calls = stubTranscriptionFetch({ text: 'Done.' });
+    const cleanup = vi.fn(async () => {});
+    const splitAudioFile = vi.fn(async (_filePath: string, _chunkSeconds: number) => ({ dir: '/tmp/mmc-audio-test', files: ['/tmp/mmc-audio-test/chunk_0000.mp3'] }));
+    const splitAudio = vi.fn(async (_audioBase64: string, _chunkSeconds: number) => ({ dir: '/tmp/mmc-audio-test', files: ['/tmp/mmc-audio-test/chunk_0000.mp3'] }));
+    vi.stubGlobal('window', {
+      electronAPI: {
+        splitAudioFile,
+        splitAudio,
+        readFileAsBase64: vi.fn(async () => `data:audio/mpeg;base64,${AUDIO_BASE64}`),
+        cleanupTempDir: cleanup,
+      },
+    });
+
+    const result = await convertAudioToMarkdown(
+      configWith({}), AUDIO_BASE64, 'audio/mp4', () => {},
+      new AbortController().signal, undefined, undefined, '/home/alex/voice.m4a',
+    );
+
+    expect(result).toBe('Done.');
+    expect(splitAudioFile.mock.calls[0][0]).toBe('/home/alex/voice.m4a');
+    expect(splitAudio.mock.calls).toHaveLength(0); // path form preferred
+    const form = calls[0].init.body as FormData;
+    expect((form.get('file') as File).type).toBe('audio/mpeg');
+    expect(cleanup).toHaveBeenCalledWith('/tmp/mmc-audio-test');
+  });
+
+  it('uploads natively decodable audio straight without touching ffmpeg', async () => {
+    const calls = stubTranscriptionFetch({ text: 'Done.' });
+    const split = vi.fn();
+    vi.stubGlobal('window', {
+      electronAPI: { splitAudio: split, splitAudioFile: split, readFileAsBase64: vi.fn(), cleanupTempDir: vi.fn() },
+    });
+
+    await convertAudioToMarkdown(
+      configWith({}), AUDIO_BASE64, 'audio/mpeg', () => {},
+      new AbortController().signal, undefined, undefined, '/home/alex/song.mp3',
+    );
+
+    expect(split).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(1);
+  });
+
+  it('retries a context-overflowing upload split into chunks sized from the reported n_ctx', async () => {
+    // First response is the verbatim llama.cpp overflow 400 (n_ctx 4096);
+    // the retry must come back through the ffmpeg IPC at chunkSecondsForContext(4096).
+    const calls: FetchCall[] = [];
+    let chunkResponses = 0;
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
+      calls.push({ url: String(input), init: init ?? {} });
+      if (calls.length === 1) {
+        return new Response('{"error":{"code":400,"message":"request (6250 tokens) exceeds the available context size (4096 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":6250,"n_ctx":4096}}', { status: 400 });
+      }
+      chunkResponses += 1;
+      return new Response(JSON.stringify({ text: `Chunk ${chunkResponses}.` }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }));
+    const splitAudioFile = vi.fn(async (_filePath: string, _chunkSeconds: number) => ({
+      dir: '/tmp/mmc-audio-test',
+      files: ['/tmp/mmc-audio-test/chunk_0000.mp3', '/tmp/mmc-audio-test/chunk_0001.mp3'],
+    }));
+    const cleanup = vi.fn(async () => {});
+    vi.stubGlobal('window', {
+      electronAPI: {
+        splitAudioFile,
+        splitAudio: vi.fn(),
+        readFileAsBase64: vi.fn(async () => `data:audio/mpeg;base64,${AUDIO_BASE64}`),
+        cleanupTempDir: cleanup,
+      },
+    });
+    const onProgress = vi.fn();
+
+    const result = await convertAudioToMarkdown(
+      configWith({}), AUDIO_BASE64, 'audio/mpeg', () => {},
+      new AbortController().signal, undefined, onProgress, '/home/alex/long.mp3',
+    );
+
+    expect(splitAudioFile).toHaveBeenCalledWith('/home/alex/long.mp3', 196);
+    expect(calls).toHaveLength(3); // the rejected whole-file POST, then one per chunk
+    const form = calls[1].init.body as FormData;
+    expect((form.get('file') as File).type).toBe('audio/mpeg');
+    expect(result).toContain('Chunk 1.');
+    expect(result).toContain('Chunk 2.');
+    expect(onProgress).toHaveBeenCalledWith(2, 2);
+    expect(cleanup).toHaveBeenCalledWith('/tmp/mmc-audio-test');
+  });
+
+  it('rethrows the overflow error unchanged when ffmpeg IPC is unavailable (CLI)', async () => {
+    stubTranscriptionFetch(null, 400, '{"error":{"code":400,"message":"request (6250 tokens) exceeds the available context size (4096 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":6250,"n_ctx":4096}}');
+
+    await expect(transcribe(configWith({}))).rejects.toThrow(/exceeds the available context size/);
   });
 });

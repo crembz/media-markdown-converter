@@ -674,6 +674,47 @@ export function chunkTextDelta(fullTextSoFar: string, chunkText: string): string
   return fullTextSoFar && chunkText ? ` ${chunkText}` : chunkText;
 }
 
+// ffmpeg-split transcription loop shared by the OpenRouter endpoint path and
+// the OpenAI-compatible context-overflow retry below. `split` runs the actual
+// ffmpeg segmenting over IPC; `postChunk` sends one mp3 chunk and returns its
+// raw transcript. Deltas go through chunkTextDelta so the live-streamed
+// preview matches the returned text exactly, and the fully assembled text is
+// paragraph-formatted once at the end (not per chunk) so a paragraph break
+// never ends up sitting awkwardly at a boundary that split mid-sentence.
+async function transcribeFfmpegChunks(
+  split: () => Promise<{ dir: string; files: string[] }>,
+  postChunk: (chunkBase64: string) => Promise<{ text: string; usage?: UsageInfo }>,
+  onChunk: (text: string) => void,
+  signal: AbortSignal,
+  onProgress?: (current: number, total: number) => void,
+  onUsage?: (usage: UsageInfo) => void,
+): Promise<string> {
+  const { dir, files } = await split();
+  try {
+    // A recording shorter than the chunk length still round-trips through
+    // ffmpeg (segmenting naturally produces a single output file when the
+    // source is already under the target length), so this loop handles
+    // both cases uniformly without a separate short-file fast path.
+    let fullText = '';
+    let usageTotal: UsageInfo | undefined;
+    for (let i = 0; i < files.length; i++) {
+      signal.throwIfAborted();
+      onProgress?.(i + 1, files.length);
+      const chunkBase64 = extractBase64(await window.electronAPI.readFileAsBase64(files[i]));
+      const { text: chunkText, usage: chunkUsage } = await postChunk(chunkBase64);
+      const delta = chunkTextDelta(fullText, chunkText);
+      fullText += delta;
+      usageTotal = mergeUsage(usageTotal, chunkUsage);
+      onChunk(delta);
+    }
+    const formatted = paragraphFormatFlatTranscript(fullText);
+    if (usageTotal) onUsage?.(usageTotal);
+    return formatted;
+  } finally {
+    void window.electronAPI.cleanupTempDir(dir).catch(() => {});
+  }
+}
+
 async function convertAudioWithOpenRouterTranscription(
   apiKey: string,
   baseUrl: string,
@@ -703,37 +744,16 @@ async function convertAudioWithOpenRouterTranscription(
 
   // When the file is already on disk (batch conversion), hand ffmpeg the path
   // instead of shipping the whole recording back across IPC as base64.
-  const { dir, files } = sourcePath
-    ? await window.electronAPI.splitAudioFile(sourcePath, OPENROUTER_TRANSCRIPTION_CHUNK_SECONDS)
-    : await window.electronAPI.splitAudio(audioBase64, OPENROUTER_TRANSCRIPTION_CHUNK_SECONDS);
-
-  try {
-    // A recording shorter than the chunk length still round-trips through
-    // ffmpeg (segmenting naturally produces a single output file when the
-    // source is already under the target length), so this loop handles
-    // both cases uniformly without a separate short-file fast path.
-    let fullText = '';
-    let usageTotal: UsageInfo | undefined;
-    for (let i = 0; i < files.length; i++) {
-      signal.throwIfAborted();
-      onProgress?.(i + 1, files.length);
-      const chunkDataUri = await window.electronAPI.readFileAsBase64(files[i]);
-      const { text: chunkText, usage: chunkUsage } = await postOpenRouterTranscription(apiKey, baseUrl, model, extractBase64(chunkDataUri), 'mp3', signal);
-      const delta = chunkTextDelta(fullText, chunkText);
-      fullText += delta;
-      usageTotal = mergeUsage(usageTotal, chunkUsage);
-      onChunk(delta);
-    }
-    // Chunk-by-chunk streaming above sends the model's raw, unbroken text as
-    // it arrives — reformat the fully assembled transcript into paragraphs
-    // once at the end rather than per chunk, so a paragraph break never ends
-    // up sitting awkwardly at a chunk boundary that split mid-sentence.
-    const formatted = paragraphFormatFlatTranscript(fullText);
-    if (usageTotal) onUsage?.(usageTotal);
-    return formatted;
-  } finally {
-    void window.electronAPI.cleanupTempDir(dir).catch(() => {});
-  }
+  return transcribeFfmpegChunks(
+    () => (sourcePath
+      ? window.electronAPI.splitAudioFile(sourcePath, OPENROUTER_TRANSCRIPTION_CHUNK_SECONDS)
+      : window.electronAPI.splitAudio(audioBase64, OPENROUTER_TRANSCRIPTION_CHUNK_SECONDS)),
+    (chunkBase64) => postOpenRouterTranscription(apiKey, baseUrl, model, chunkBase64, 'mp3', signal),
+    onChunk,
+    signal,
+    onProgress,
+    onUsage,
+  );
 }
 
 // OpenAI's own dedicated /v1/audio/transcriptions endpoint (multipart file
@@ -800,6 +820,66 @@ export function buildTranscriptionUrl(baseUrl: string): string {
 // task", "404 Not Found", an HTML error page), so the heuristic would just
 // misfire. Multipart upload, exactly like OpenAI's own endpoint, so anything
 // that speaks that API works with no per-server adapters.
+// llama.cpp-family servers (llama-server, whisper.cpp, most local
+// "OpenAI-compatible" ASR stacks) decode uploads with built-in decoders only
+// — measured live against Qwen3-ASR on llama.cpp: wav/mp3/flac transcribe,
+// while aac/m4a and ogg/opus are rejected with a generic 400 "Failed to load
+// image or audio file". They fall back to ffmpeg for anything else, but
+// container deployments routinely ship without it, so assume it's absent and
+// normalize on our side: the app bundles ffmpeg-static anyway, and MP3 is the
+// smallest format every known server decodes.
+const SERVER_NATIVE_AUDIO_SUBTYPES = new Set(['mpeg', 'wav', 'flac', 'mp3']);
+
+export function needsAudioTranscode(mimeType: string): boolean {
+  const subtype = mimeType.split('/').pop()?.toLowerCase() || '';
+  return !SERVER_NATIVE_AUDIO_SUBTYPES.has(subtype);
+}
+
+// llama.cpp-family servers whose ASR model is an LLM backbone (Qwen3-ASR,
+// Kimi-Audio, ...) bill audio into the prompt at roughly this rate — measured
+// at 12.5/s against a live Qwen3-ASR service — so a long upload blows the
+// server's context window the way an over-long chat does, and the server says
+// so in the 400 body, n_ctx included. Whisper-family servers have a fixed
+// internal 30-second sliding window and never hit this, which is why the
+// split below is reactive (retry-on-reject) rather than always-on: servers
+// without a context ceiling keep paying no chunking cost, and the app never
+// has to guess an n_ctx it can't see.
+const AUDIO_TOKENS_PER_SECOND = 12.5;
+
+export function chunkSecondsForContext(nCtx?: number): number {
+  if (!nCtx || nCtx <= 0) return OPENROUTER_TRANSCRIPTION_CHUNK_SECONDS;
+  // 60% of the reported context for audio; the transcript output and prompt
+  // overhead need to fit in the rest.
+  const seconds = Math.floor((nCtx * 0.6) / AUDIO_TOKENS_PER_SECOND);
+  return Math.max(30, Math.min(OPENROUTER_TRANSCRIPTION_CHUNK_SECONDS, seconds));
+}
+
+// Thrown in place of the generic transcription error when the body is the
+// server's "request exceeds the available context size" 400, carrying the
+// reported n_ctx so the caller can size a chunked retry around it.
+class TranscriptionContextOverflowError extends Error {
+  readonly nCtx?: number;
+  constructor(message: string, nCtx?: number) {
+    super(message);
+    this.name = 'TranscriptionContextOverflowError';
+    this.nCtx = nCtx;
+  }
+}
+
+export function parseContextOverflow(body: string): { nCtx?: number } | null {
+  try {
+    const err = JSON.parse(body)?.error;
+    if (!err) return null;
+    const overflow = err.type === 'exceed_context_size_error'
+      || (typeof err.message === 'string' && /exceeds the available context size/i.test(err.message));
+    if (!overflow) return null;
+    const nCtx = Number(err.n_ctx);
+    return { nCtx: Number.isFinite(nCtx) && nCtx > 0 ? nCtx : undefined };
+  } catch {
+    return null;
+  }
+}
+
 async function convertAudioWithOpenAICompatible(
   resolved: ResolvedProvider,
   audioBase64: string,
@@ -807,7 +887,73 @@ async function convertAudioWithOpenAICompatible(
   onChunk: (text: string) => void,
   signal: AbortSignal,
   onUsage?: (usage: UsageInfo) => void,
+  onProgress?: (current: number, total: number) => void,
+  sourcePath?: string,
 ): Promise<string> {
+  const hasElectron = typeof window !== 'undefined' && typeof window.electronAPI !== 'undefined';
+
+  const uploadSingle = async (): Promise<string> => {
+    let base64 = audioBase64;
+    let uploadMime = mimeType;
+    // Re-encode formats the backend can't open before uploading (see above).
+    // Reuses the chunking IPC with a segment length no recording reaches, so
+    // ffmpeg emits exactly one whole-file MP3. Not available in the Node CLI
+    // (no Electron IPC), which keeps the old single-shot behavior there.
+    if (needsAudioTranscode(mimeType) && hasElectron) {
+      const { dir, files } = sourcePath
+        ? await window.electronAPI.splitAudioFile(sourcePath, TRANSCODE_WHOLE_FILE_SECONDS)
+        : await window.electronAPI.splitAudio(audioBase64, TRANSCODE_WHOLE_FILE_SECONDS);
+      try {
+        base64 = extractBase64(await window.electronAPI.readFileAsBase64(files[0]));
+        uploadMime = 'audio/mpeg';
+      } finally {
+        void window.electronAPI.cleanupTempDir(dir).catch(() => {});
+      }
+    }
+    const { text, usage } = await requestOpenAICompatibleTranscription(resolved, base64, uploadMime, signal);
+    const formatted = paragraphFormatFlatTranscript(text);
+    if (usage) onUsage?.(usage);
+    onChunk(formatted);
+    return formatted;
+  };
+
+  try {
+    return await uploadSingle();
+  } catch (err) {
+    // Context overflow on a whole recording: retry it split into chunks sized
+    // from the n_ctx the error reported. A chunk that still overflows (a model
+    // hungrier than the measured 12.5 tokens/s) rethrows the server's own
+    // "try increasing it" message, which is the most actionable thing there
+    // is; the CLI rethrows too — it has no ffmpeg IPC, and its error already
+    // names the token counts.
+    if (!(err instanceof TranscriptionContextOverflowError) || !hasElectron) throw err;
+    const chunkSeconds = chunkSecondsForContext(err.nCtx);
+    return transcribeFfmpegChunks(
+      () => (sourcePath
+        ? window.electronAPI.splitAudioFile(sourcePath, chunkSeconds)
+        : window.electronAPI.splitAudio(audioBase64, chunkSeconds)),
+      (chunkBase64) => requestOpenAICompatibleTranscription(resolved, chunkBase64, 'audio/mpeg', signal),
+      onChunk,
+      signal,
+      onProgress,
+      onUsage,
+    );
+  }
+}
+
+// A segment length past any recording length: ffmpeg's segment muxer then
+// emits a single chunk covering the whole file.
+const TRANSCODE_WHOLE_FILE_SECONDS = 86_400_000;
+
+// One multipart POST to the server's transcription endpoint. Returns the raw
+// transcript (the single-shot and chunked callers above each decide their own
+// streaming/formatting shape) and normalizes the reported usage.
+async function requestOpenAICompatibleTranscription(
+  resolved: ResolvedProvider,
+  audioBase64: string,
+  mimeType: string,
+  signal: AbortSignal,
+): Promise<{ text: string; usage?: UsageInfo }> {
   const url = buildTranscriptionUrl(resolved.baseUrl);
 
   const form = audioFormData(audioBase64, mimeType, resolved.model);
@@ -829,27 +975,28 @@ async function convertAudioWithOpenAICompatible(
 
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    throw new Error(`OpenAI-compatible transcription API error (${res.status}): ${text.slice(0, 500)}`);
+    const message = `OpenAI-compatible transcription API error (${res.status}): ${text.slice(0, 500)}`;
+    const overflow = parseContextOverflow(text);
+    if (overflow) throw new TranscriptionContextOverflowError(message, overflow.nCtx);
+    throw new Error(message);
   }
 
   const data = await res.json();
-  // Same unbroken wall of text as the other dedicated transcription
-  // endpoints — no paragraph structure to preserve, so format client-side.
-  const fullText = paragraphFormatFlatTranscript(data?.text || '');
 
   // Most servers return bare { text } and no usage at all; be lenient about
   // it rather than reporting fabricated totals.
   const rawUsage = data?.usage;
   if (rawUsage?.input_tokens !== undefined || rawUsage?.output_tokens !== undefined) {
-    onUsage?.({
-      inputTokens: rawUsage.input_tokens,
-      outputTokens: rawUsage.output_tokens,
-      totalTokens: rawUsage.total_tokens,
-    });
+    return {
+      text: data?.text || '',
+      usage: {
+        inputTokens: rawUsage.input_tokens,
+        outputTokens: rawUsage.output_tokens,
+        totalTokens: rawUsage.total_tokens,
+      },
+    };
   }
-
-  onChunk(fullText);
-  return fullText;
+  return { text: data?.text || '' };
 }
 
 export async function convertAudioToMarkdown(
@@ -913,7 +1060,7 @@ export async function convertAudioToMarkdown(
   // openai-compatible — dedicated transcription endpoint, no chat attempt
   // (see convertAudioWithOpenAICompatible for why).
   if (resolved.provider === 'openai-compatible') {
-    return convertAudioWithOpenAICompatible(resolved, rawBase64, mimeType, onChunk, signal, onUsage);
+    return convertAudioWithOpenAICompatible(resolved, rawBase64, mimeType, onChunk, signal, onUsage, onProgress, sourcePath);
   }
 
   // openai / openrouter — both use the OpenAI-compatible chat completions API
