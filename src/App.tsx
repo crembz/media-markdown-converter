@@ -396,6 +396,9 @@ export default function App() {
     await handleConvert();
   }, [outputFolder, batchFiles, currentFilename, handleConvert]);
 
+  // Stable so ConfigPanel's Esc-key effect doesn't re-attach on every App render.
+  const closeConfig = useCallback(() => setShowConfig(false), []);
+
   const handleConfigSaved = useCallback(async (savedConfig: AppConfig) => {
     try {
       await saveConfig(savedConfig);
@@ -425,6 +428,17 @@ export default function App() {
     conflictStrategyRef.current = null;
     setExistingFiles([]);
   }, []);
+
+  // Esc dismisses the dialog, same as clicking the overlay. The listener only
+  // exists while the dialog is up so it can't fire behind other UI.
+  useEffect(() => {
+    if (!showConflictDialog) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') dismissConflictDialog();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showConflictDialog, dismissConflictDialog]);
 
   const startWithStrategy = useCallback((strategy: ConflictStrategy) => {
     conflictStrategyRef.current = strategy;
@@ -485,6 +499,7 @@ export default function App() {
   ) : (
     <ImagePreview
       image={currentImage!}
+      filename={currentFilename ?? undefined}
       onReplace={handleRemoveImage}
       totalPages={pages.length}
       currentPage={currentPage}
@@ -565,7 +580,7 @@ export default function App() {
         <ConfigPanel
           config={config}
           onSave={handleConfigSaved}
-          onClose={() => setShowConfig(false)}
+          onClose={closeConfig}
         />
       )}
 

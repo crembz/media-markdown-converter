@@ -2,37 +2,11 @@ import { useState, useRef, useCallback, useEffect, memo } from 'react';
 
 interface ImagePreviewProps {
   image: string;
+  filename?: string;
   onReplace: () => void;
   totalPages?: number;
   currentPage?: number;
   onPageChange?: (page: number) => void;
-}
-
-function extractFilenameFromDataUri(dataUri: string): string | null {
-  const nameMatch = dataUri.match(/name=([^&]+)/);
-  if (nameMatch && nameMatch[1]) {
-    return decodeURIComponent(nameMatch[1]);
-  }
-
-  const segments = dataUri.split(',');
-  if (segments.length < 2) return null;
-
-  const header = segments[0];
-  const filenameMatch = header.match(/;name=([^;]+)/);
-  if (filenameMatch && filenameMatch[1]) {
-    return decodeURIComponent(filenameMatch[1]);
-  }
-
-  const mimeMatch = header.match(/data:([^;]+)/);
-  if (mimeMatch && mimeMatch[1]) {
-    const mime = mimeMatch[1];
-    const [category, ext] = mime.split('/');
-    if (ext) {
-      return `${category || 'image'}.${ext}`;
-    }
-  }
-
-  return null;
 }
 
 function extractDimensions(img: HTMLImageElement): { width: number; height: number } {
@@ -42,14 +16,12 @@ function extractDimensions(img: HTMLImageElement): { width: number; height: numb
   };
 }
 
-function ImagePreview({ image, onReplace, totalPages, currentPage, onPageChange }: ImagePreviewProps) {
+function ImagePreview({ image, filename, onReplace, totalPages, currentPage, onPageChange }: ImagePreviewProps) {
   const [scale, setScale] = useState<number>(1);
   const [dimensions, setDimensions] = useState<{ width: number; height: number } | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const isMultiPage = totalPages && totalPages > 1;
   const isAudio = image.startsWith('data:audio/');
-
-  const filename = extractFilenameFromDataUri(image);
 
   const handleLoad = useCallback(
     (e: React.SyntheticEvent<HTMLImageElement>) => {
@@ -60,7 +32,7 @@ function ImagePreview({ image, onReplace, totalPages, currentPage, onPageChange 
   );
 
   const handleWheel = useCallback(
-    (e: React.WheelEvent<HTMLDivElement>) => {
+    (e: WheelEvent) => {
       e.preventDefault();
       const delta = e.deltaY > 0 ? -0.1 : 0.1;
       setScale((prev) => Math.min(Math.max(prev + delta, 0.25), 4));
@@ -88,6 +60,18 @@ function ImagePreview({ image, onReplace, totalPages, currentPage, onPageChange 
     setScale(1);
     setDimensions(null);
   }, [image]);
+
+  // React attaches `wheel` as a passive listener at the root, so
+  // e.preventDefault() inside an onWheel prop is a no-op — a native
+  // non-passive listener is the only way to stop the container scrolling
+  // underneath while zooming.
+  useEffect(() => {
+    const el = containerRef.current;
+    // The audio branch renders early and never mounts this div.
+    if (!el) return;
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, [handleWheel]);
 
   if (isAudio) {
     return (
@@ -143,7 +127,6 @@ function ImagePreview({ image, onReplace, totalPages, currentPage, onPageChange 
       <div
         ref={containerRef}
         className="image-preview__container"
-        onWheel={handleWheel}
       >
         <img
           src={image}

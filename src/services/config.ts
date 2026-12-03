@@ -97,13 +97,3 @@ export async function saveConfig(config: AppConfig): Promise<void> {
   if (typeof window === 'undefined' || typeof window.electronAPI === 'undefined') return;
   await window.electronAPI.saveConfig(config);
 }
-
-export function isConfigured(config: AppConfig | null): boolean {
-  if (!config) return false;
-
-  if (!config.useApiKey) {
-    return !!(config.provider && config.model);
-  }
-
-  return !!(config.provider && config.model && config.apiKey);
-}

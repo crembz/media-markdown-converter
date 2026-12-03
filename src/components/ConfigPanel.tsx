@@ -426,10 +426,20 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
     });
   };
 
-  const handleClose = () => {
+  const handleClose = useCallback(() => {
     setErrors({});
     onClose();
-  };
+  }, [onClose]);
+
+  // Esc closes the panel, same as the overlay click and Cancel. The component
+  // is mounted only while the panel is open, so no open-state guard is needed.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') handleClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleClose]);
 
   const isLocalProvider = provider === 'lmstudio' || provider === 'ollama';
 

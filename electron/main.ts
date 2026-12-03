@@ -149,55 +149,65 @@ app.on('activate', () => {
 const userDataPath = app.getPath('userData');
 const configPath = join(userDataPath, 'config.json');
 
+// One safeStorage scheme, four fields (vision key + per-provider map, and the
+// audio-override counterparts). The paired overloads keep a declared-string
+// field typed as string: StoredConfig.apiKey is declared non-optional but can
+// be absent at runtime in a hand-edited config.json, so the implementations
+// accept string | undefined.
+function encryptValue(value: string, encryptionAvailable: boolean): string;
+function encryptValue(value: string | undefined, encryptionAvailable: boolean): string | undefined;
+function encryptValue(value: string | undefined, encryptionAvailable: boolean): string | undefined {
+  return value && encryptionAvailable
+    ? safeStorage.encryptString(value).toString('base64')
+    : value;
+}
+
+function encryptMap(value: Record<string, string> | undefined, encryptionAvailable: boolean): Record<string, string> | undefined {
+  if (!value || !encryptionAvailable) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([provider, value]) => [
+      provider,
+      value ? safeStorage.encryptString(value).toString('base64') : value,
+    ]),
+  );
+}
+
+function decryptValue(encrypted: boolean | undefined, value: string, label: string): string;
+function decryptValue(encrypted: boolean | undefined, value: string | undefined, label: string): string | undefined;
+function decryptValue(encrypted: boolean | undefined, value: string | undefined, label: string): string | undefined {
+  if (!encrypted || !value) return value;
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error(`Stored ${label} is encrypted, but OS-level decryption is unavailable on this system.`);
+  }
+  return safeStorage.decryptString(Buffer.from(value, 'base64'));
+}
+
+function decryptMap(encrypted: boolean | undefined, value: Record<string, string> | undefined, label: string): Record<string, string> | undefined {
+  if (!encrypted || !value) return value;
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error(`Stored ${label} are encrypted, but OS-level decryption is unavailable on this system.`);
+  }
+  return Object.fromEntries(
+    Object.entries(value).map(([provider, value]) => [
+      provider,
+      value ? safeStorage.decryptString(Buffer.from(value, 'base64')) : value,
+    ]),
+  );
+}
+
 ipcMain.handle('load-config', async (): Promise<Config | null> => {
   try {
     const data = await fs.readFile(configPath, 'utf-8');
     const stored = JSON.parse(data) as StoredConfig;
 
-    let apiKey = stored.apiKey;
-    if (stored.apiKeyEncrypted && stored.apiKey) {
-      if (!safeStorage.isEncryptionAvailable()) {
-        throw new Error('Stored API key is encrypted, but OS-level decryption is unavailable on this system.');
-      }
-      apiKey = safeStorage.decryptString(Buffer.from(stored.apiKey, 'base64'));
-    }
-
-    let apiKeys = stored.apiKeys;
-    if (stored.apiKeysEncrypted && stored.apiKeys) {
-      if (!safeStorage.isEncryptionAvailable()) {
-        throw new Error('Stored API keys are encrypted, but OS-level decryption is unavailable on this system.');
-      }
-      apiKeys = Object.fromEntries(
-        Object.entries(stored.apiKeys).map(([provider, value]) => [
-          provider,
-          value ? safeStorage.decryptString(Buffer.from(value, 'base64')) : value,
-        ]),
-      );
-    }
+    const apiKey = decryptValue(stored.apiKeyEncrypted, stored.apiKey, 'API key');
+    const apiKeys = decryptMap(stored.apiKeysEncrypted, stored.apiKeys, 'API keys');
 
     // Audio-override credentials follow the exact same encryption scheme as
     // the vision ones above; they are separate fields, so they carry their
     // own flags.
-    let audioApiKey = stored.audioApiKey;
-    if (stored.audioApiKeyEncrypted && stored.audioApiKey) {
-      if (!safeStorage.isEncryptionAvailable()) {
-        throw new Error('Stored audio API key is encrypted, but OS-level decryption is unavailable on this system.');
-      }
-      audioApiKey = safeStorage.decryptString(Buffer.from(stored.audioApiKey, 'base64'));
-    }
-
-    let audioApiKeys = stored.audioApiKeys;
-    if (stored.audioApiKeysEncrypted && stored.audioApiKeys) {
-      if (!safeStorage.isEncryptionAvailable()) {
-        throw new Error('Stored audio API keys are encrypted, but OS-level decryption is unavailable on this system.');
-      }
-      audioApiKeys = Object.fromEntries(
-        Object.entries(stored.audioApiKeys).map(([provider, value]) => [
-          provider,
-          value ? safeStorage.decryptString(Buffer.from(value, 'base64')) : value,
-        ]),
-      );
-    }
+    const audioApiKey = decryptValue(stored.audioApiKeyEncrypted, stored.audioApiKey, 'audio API key');
+    const audioApiKeys = decryptMap(stored.audioApiKeysEncrypted, stored.audioApiKeys, 'audio API keys');
 
     return { ...stored, apiKey, apiKeys, audioApiKey, audioApiKeys };
   } catch (error) {
@@ -209,43 +219,19 @@ ipcMain.handle('load-config', async (): Promise<Config | null> => {
 
 ipcMain.handle('save-config', async (_event, config: Config): Promise<void> => {
   try {
+    // Checked once, so the fields and their *Encrypted flags all agree on one
+    // answer about whether OS-level encryption exists.
     const encryptionAvailable = safeStorage.isEncryptionAvailable();
-
-    const apiKey = config.apiKey && encryptionAvailable
-      ? safeStorage.encryptString(config.apiKey).toString('base64')
-      : config.apiKey;
-
-    const apiKeys = config.apiKeys && encryptionAvailable
-      ? Object.fromEntries(
-          Object.entries(config.apiKeys).map(([provider, value]) => [
-            provider,
-            value ? safeStorage.encryptString(value).toString('base64') : value,
-          ]),
-        )
-      : config.apiKeys;
-
-    const audioApiKey = config.audioApiKey && encryptionAvailable
-      ? safeStorage.encryptString(config.audioApiKey).toString('base64')
-      : config.audioApiKey;
-
-    const audioApiKeys = config.audioApiKeys && encryptionAvailable
-      ? Object.fromEntries(
-          Object.entries(config.audioApiKeys).map(([provider, value]) => [
-            provider,
-            value ? safeStorage.encryptString(value).toString('base64') : value,
-          ]),
-        )
-      : config.audioApiKeys;
 
     const toStore: StoredConfig = {
       ...config,
-      apiKey,
+      apiKey: encryptValue(config.apiKey, encryptionAvailable),
       apiKeyEncrypted: !!(config.apiKey && encryptionAvailable),
-      apiKeys,
+      apiKeys: encryptMap(config.apiKeys, encryptionAvailable),
       apiKeysEncrypted: !!(config.apiKeys && encryptionAvailable),
-      audioApiKey,
+      audioApiKey: encryptValue(config.audioApiKey, encryptionAvailable),
       audioApiKeyEncrypted: !!(config.audioApiKey && encryptionAvailable),
-      audioApiKeys,
+      audioApiKeys: encryptMap(config.audioApiKeys, encryptionAvailable),
       audioApiKeysEncrypted: !!(config.audioApiKeys && encryptionAvailable),
     };
 
@@ -321,27 +307,9 @@ ipcMain.handle('open-directory-dialog', async (): Promise<string | null> => {
 
 ipcMain.handle('open-folder', async (_event, folderPath: string): Promise<void> => {
   try {
-    await fs.access(folderPath);
-    if (process.platform === 'win32') {
-      const { spawn } = await import('child_process');
-      spawn('explorer', [folderPath], { detached: true, stdio: 'ignore' });
-    } else if (process.platform === 'darwin') {
-      const { execFile } = await import('child_process');
-      await new Promise<void>((resolve, reject) => {
-        execFile('open', [folderPath], (err) => {
-          if (err) reject(err);
-          else resolve();
-        });
-      });
-    } else {
-      const { execFile } = await import('child_process');
-      await new Promise<void>((resolve, reject) => {
-        execFile('xdg-open', [folderPath], (err) => {
-          if (err) reject(err);
-          else resolve();
-        });
-      });
-    }
+    // shell.openPath returns '' on success, or the platform error string.
+    const result = await shell.openPath(folderPath);
+    if (result) throw new Error(result);
   } catch (error) {
     throw new Error(`Failed to open folder: ${(error as Error).message}`, { cause: error });
   }
