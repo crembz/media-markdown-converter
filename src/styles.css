@@ -6,22 +6,45 @@
   padding: 0;
 }
 
-/* Catppuccin Mocha palette (see the dark-theme skill). Older blocks below
-   hardcode these same values; new styles should use the custom properties. */
+/* Catppuccin Mocha palette (see the dark-theme skill) — the single home of
+   colour literals in this file. Every rule below references these tokens or
+   color-mix() tints/shades of them; the legacy purple/grey blocks further
+   down have now been migrated too (PLAN.md C4). Alpha and shadow cases use
+   color-mix() over tokens as the one mechanism (Electron 45/Chromium). */
 :root {
-  --bg: #1e1e2e;
-  --surface: #313244;
-  --border: #45475a;
+  /* Surfaces */
+  --bg: #1e1e2e; /* base — app background */
+  --chrome: #181825; /* mantle — top bar, status bar, modal base */
+  --bg-sunken: #181825; /* mantle — recessed panels/rows; intentionally the
+                           same value as --chrome today, distinct role */
+  --surface: #313244; /* surface0 — inputs, cards, secondary buttons */
+  /* Lines */
+  --border: #45475a; /* surface1 */
+  --overlay0: #585b70; /* scrollbar-thumb hover, per the dark-theme skill */
+  /* Text */
   --text: #cdd6f4;
   --text-muted: #a6adc8;
+  --text-faint: #6c7086; /* overlay1 — tertiary readouts (token usage) */
+  --on-accent: #1e1e2e; /* text drawn on filled --accent / --error surfaces */
+  /* Signals */
   --accent: #89b4fa;
+  --accent-hover: #74c7ec; /* sapphire — no canonical darker blue exists in
+                              Mocha; sapphire is the canonical neighbour used
+                              as the accent hover shade */
   --error: #f38ba8;
+  --error-hover: color-mix(in srgb, var(--error) 85%, #11111b); /* crust mix —
+                              palette has no canonical darker red */
   --success: #a6e3a1;
+  --warning: #f9e2af;
+  /* Alpha composites */
+  --scrim: color-mix(in srgb, #000 70%, transparent); /* dialog overlays */
+  --shadow-color: color-mix(in srgb, #000 50%, transparent); /* modal shadows; geometry stays per-rule */
 }
 
+
 body {
-  background-color: #1a1a2e;
-  color: #e0e0e0;
+  background-color: var(--bg);
+  color: var(--text);
   font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   line-height: 1.5;
 }
@@ -42,7 +65,6 @@ body {
   overflow: hidden;
   padding: 1.25rem;
   min-height: 0;
-  background: linear-gradient(180deg, var(--bg-primary), var(--bg-secondary));
 }
 
 .top-bar {
@@ -50,8 +72,8 @@ body {
   align-items: center;
   justify-content: space-between;
   padding: 0.75rem 1rem;
-  background-color: #16213e;
-  border-bottom: 1px solid #2a2a4a;
+  background-color: var(--chrome);
+  border-bottom: 1px solid var(--surface);
   -webkit-app-region: drag;
 }
 
@@ -82,18 +104,18 @@ body {
   background: transparent;
   border: none;
   border-radius: 0;
-  color: #cdd6f4;
+  color: var(--text);
   cursor: pointer;
   transition: background-color 0.15s;
 }
 
 .window-controls__btn:hover {
-  background-color: rgba(205, 214, 244, 0.1);
+  background-color: color-mix(in srgb, var(--text) 10%, transparent);
 }
 
 .window-controls__btn--close:hover {
-  background-color: #f38ba8;
-  color: #1e1e2e;
+  background-color: var(--error);
+  color: var(--on-accent);
 }
 
 .top-bar h1 {
@@ -110,8 +132,8 @@ body {
   align-items: center;
   justify-content: space-between;
   padding: 0.5rem 1rem;
-  background-color: #16213e;
-  border-top: 1px solid #2a2a4a;
+  background-color: var(--chrome);
+  border-top: 1px solid var(--surface);
   font-size: 0.85rem;
   z-index: 100;
 }
@@ -121,15 +143,15 @@ body {
 }
 
 .status-bar .status-error {
-  color: #ff6b6b;
+  color: var(--error);
 }
 
 .status-bar .status-processing {
-  color: #ffd93d;
+  color: var(--warning);
 }
 
 .status-bar .status-done {
-  color: #a6e3a1;
+  color: var(--success);
 }
 
 .status-bar__model {
@@ -137,9 +159,9 @@ body {
   margin: 0 1rem;
   padding: 0.15rem 0.6rem;
   border-radius: 999px;
-  background-color: #1e1e2e;
-  border: 1px solid #2a2a4a;
-  color: #a6adc8;
+  background-color: var(--bg);
+  border: 1px solid var(--surface);
+  color: var(--text-muted);
   font-size: 0.78rem;
   white-space: nowrap;
   overflow: hidden;
@@ -148,7 +170,22 @@ body {
 }
 
 .status-bar__usage {
-  color: #6c7086;
+  color: var(--text-faint);
+}
+
+/* Batch summary counts (converted / skipped / failed). Colours live here,
+   not inline in StatusBar.tsx, per the dark-theme skill's no-inline-styles
+   rule. */
+.status-bar__summary-item--converted {
+  color: var(--success);
+}
+
+.status-bar__summary-item--skipped {
+  color: var(--warning);
+}
+
+.status-bar__summary-item--failed {
+  color: var(--error);
 }
 
 .status-bar__actions {
@@ -160,7 +197,7 @@ body {
 .status-bar__spinner {
   display: inline-block;
   vertical-align: middle;
-  color: #ffd93d;
+  color: var(--warning);
   width: 16px;
   height: 16px;
   border: 2px solid transparent;
@@ -240,9 +277,9 @@ select,
 textarea {
   font-family: inherit;
   font-size: 0.9rem;
-  color: #e0e0e0;
-  background-color: #2a2a4a;
-  border: 1px solid #3a3a5a;
+  color: var(--text);
+  background-color: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 0.6rem 0.85rem;
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
@@ -253,22 +290,22 @@ textarea {
 input:focus,
 select:focus,
 textarea:focus {
-  border-color: #6c63ff;
-  box-shadow: 0 0 0 3px rgba(108, 99, 255, 0.15);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 15%, transparent);
 }
 
 input[aria-invalid='true'],
 select[aria-invalid='true'] {
-  border-color: #f38ba8;
+  border-color: var(--error);
 }
 
 input[aria-invalid='true']:focus {
-  box-shadow: 0 0 0 3px rgba(243, 139, 168, 0.15);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--error) 15%, transparent);
 }
 
 input::placeholder,
 textarea::placeholder {
-  color: #555;
+  color: color-mix(in srgb, var(--text-muted) 55%, transparent);
 }
 
 input:disabled,
@@ -289,7 +326,7 @@ select {
 
 input[type='checkbox'] {
   width: auto;
-  accent-color: #6c63ff;
+  accent-color: var(--accent);
   cursor: pointer;
 }
 
@@ -300,46 +337,46 @@ input[type='file'] {
 
 .error {
   font-size: 0.75rem;
-  color: #f38ba8;
+  color: var(--error);
   margin-top: 2px;
 }
 
 .form-hint {
   font-size: 0.75rem;
-  color: #888;
+  color: var(--text-muted);
 }
 
 .btn-primary {
-  background-color: #6c63ff;
-  color: #fff;
+  background-color: var(--accent);
+  color: var(--on-accent);
 }
 
 .btn-primary:hover:not(:disabled) {
-  background-color: #5a52d5;
+  background-color: var(--accent-hover);
 }
 
 .btn-secondary {
-  background-color: #2a2a4a;
-  color: #e0e0e0;
+  background-color: var(--surface);
+  color: var(--text);
 }
 
 .btn-secondary:hover:not(:disabled) {
-  background-color: #3a3a5a;
+  background-color: var(--border);
 }
 
 .btn-danger {
-  background-color: #ff6b6b;
-  color: #fff;
+  background-color: var(--error);
+  color: var(--on-accent);
 }
 
 .btn-danger:hover:not(:disabled) {
-  background-color: #e55a5a;
+  background-color: var(--error-hover);
 }
 
 .overlay {
   position: fixed;
   inset: 0;
-  background-color: rgba(0, 0, 0, 0.7);
+  background-color: var(--scrim);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -349,15 +386,15 @@ input[type='file'] {
 }
 
 .modal {
-  background: linear-gradient(135deg, #1a1a2e, #16213e);
-  border: 1px solid #2a2a4a;
+  background: linear-gradient(135deg, var(--bg), var(--chrome));
+  border: 1px solid var(--surface);
   border-radius: 16px;
   padding: 2rem;
   width: 90%;
   max-width: 500px;
   max-height: 80vh;
   overflow: auto;
-  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 24px 80px var(--shadow-color);
   animation: slideUp 0.25s ease;
 }
 
@@ -378,21 +415,21 @@ input[type='file'] {
 }
 
 ::-webkit-scrollbar-track {
-  background: #1a1a2e;
+  background: var(--bg);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: linear-gradient(180deg, #3a3a5a, #2a2a4a);
+  background: linear-gradient(180deg, var(--border), var(--surface));
   border-radius: 5px;
-  border: 2px solid #1a1a2e;
+  border: 2px solid var(--bg);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: linear-gradient(180deg, #4a4a6a, #3a3a5a);
+  background: linear-gradient(180deg, var(--overlay0), var(--border));
 }
 
 ::-webkit-scrollbar-corner {
-  background: #1a1a2e;
+  background: var(--bg);
 }
 
 .image-uploader {
@@ -405,7 +442,7 @@ input[type='file'] {
 .dropzone {
   width: 100%;
   min-height: 240px;
-  border: 2px dashed #3a3a5a;
+  border: 2px dashed var(--border);
   border-radius: 12px;
   display: flex;
   align-items: center;
@@ -414,23 +451,23 @@ input[type='file'] {
   transition: all 0.2s ease;
   position: relative;
   overflow: hidden;
-  background: linear-gradient(135deg, rgba(108, 99, 255, 0.02), rgba(108, 99, 255, 0.05));
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 2%, transparent), color-mix(in srgb, var(--accent) 5%, transparent));
 }
 
 .dropzone::before {
   content: '';
   position: absolute;
   inset: 0;
-  background: radial-gradient(circle at center, rgba(108, 99, 255, 0.08), transparent 70%);
+  background: radial-gradient(circle at center, color-mix(in srgb, var(--accent) 8%, transparent), transparent 70%);
   opacity: 0;
   transition: opacity 0.3s ease;
 }
 
 .dropzone:hover {
-  border-color: #6c63ff;
-  background-color: rgba(108, 99, 255, 0.08);
+  border-color: var(--accent);
+  background-color: color-mix(in srgb, var(--accent) 8%, transparent);
   transform: translateY(-2px);
-  box-shadow: 0 8px 24px rgba(108, 99, 255, 0.15);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--accent) 15%, transparent);
 }
 
 .dropzone:hover::before {
@@ -438,8 +475,8 @@ input[type='file'] {
 }
 
 .dropzone--active {
-  border-color: #6c63ff;
-  background-color: rgba(108, 99, 255, 0.12);
+  border-color: var(--accent);
+  background-color: color-mix(in srgb, var(--accent) 12%, transparent);
   transform: scale(1.01);
 }
 
@@ -458,7 +495,7 @@ input[type='file'] {
 }
 
 .dropzone__icon {
-  color: #6c63ff;
+  color: var(--accent);
   transition: transform 0.2s ease;
 }
 
@@ -467,18 +504,18 @@ input[type='file'] {
 }
 
 .dropzone__text {
-  color: #e0e0e0;
+  color: var(--text);
   font-size: 1rem;
   font-weight: 500;
   text-align: center;
 }
 
 .dropzone__text--error {
-  color: #f38ba8;
+  color: var(--error);
 }
 
 .dropzone__hint {
-  color: #888;
+  color: var(--text-muted);
   font-size: 0.8rem;
 }
 
@@ -499,7 +536,7 @@ input[type='file'] {
 
 .image-preview__filename {
   font-size: 0.85rem;
-  color: #e0e0e0;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -508,12 +545,12 @@ input[type='file'] {
 
 .image-preview__dimensions {
   font-size: 0.8rem;
-  color: #888;
+  color: var(--text-muted);
 }
 
 .image-preview__zoom {
   font-size: 0.85rem;
-  color: #6c63ff;
+  color: var(--accent);
   margin-left: auto;
   min-width: 3ch;
   text-align: right;
@@ -523,13 +560,20 @@ input[type='file'] {
   margin-left: auto;
 }
 
+/* Shown in place of the image while a page renders on demand (lazy PDF
+   handles rasterize per page, so there is a short gap per navigation). */
+.image-preview__rendering {
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
 .image-preview__container {
   flex: 1;
   overflow: auto;
   display: flex;
   align-items: center;
   justify-content: center;
-  background-color: #12122a;
+  background-color: var(--bg-sunken);
   border-radius: 8px;
   min-height: 0;
 }
@@ -559,7 +603,7 @@ input[type='file'] {
 
 .markdown-editor__stats {
   font-size: 0.8rem;
-  color: #888;
+  color: var(--text-muted);
 }
 
 .markdown-editor__copy {
@@ -571,8 +615,8 @@ input[type='file'] {
   flex: 1;
   width: 100%;
   padding: 1rem;
-  background-color: #12122a;
-  color: #e0e0e0;
+  background-color: var(--bg-sunken);
+  color: var(--text);
   border: none;
   border-radius: 8px;
   font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
@@ -584,7 +628,7 @@ input[type='file'] {
 }
 
 .markdown-editor__input::placeholder {
-  color: #555;
+  color: color-mix(in srgb, var(--text-muted) 55%, transparent);
 }
 
 .markdown-editor__input:disabled {
@@ -684,7 +728,7 @@ input[type='file'] {
 
 .batch-view__count {
   font-size: 0.85rem;
-  color: #888;
+  color: var(--text-muted);
 }
 
 .batch-view__content {
@@ -701,7 +745,7 @@ input[type='file'] {
   align-items: center;
   justify-content: space-between;
   padding: 0.75rem 1rem;
-  background-color: #12122a;
+  background-color: var(--bg-sunken);
   border-radius: 6px;
   cursor: pointer;
   transition: background-color 0.15s, border-color 0.15s;
@@ -709,26 +753,72 @@ input[type='file'] {
 }
 
 .batch-file:hover {
-  background-color: #1a1a3a;
+  background-color: color-mix(in srgb, var(--surface) 40%, var(--bg-sunken));
 }
 
 .batch-file--current {
-  border-color: #6c63ff;
-  background-color: rgba(108, 99, 255, 0.1);
+  border-color: var(--accent);
+  background-color: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 
 .batch-file--valid {
-  border-color: #2a2a4a;
+  border-color: var(--surface);
 }
 
 .batch-file--error {
-  border-color: #f38ba8;
+  border-color: var(--error);
   opacity: 0.7;
+}
+
+/* Per-file outcome rows (R2). Deliberately after --current so the terminal
+   result's border wins over the plain selection ring; colours use the :root
+   tokens, unlike the legacy blocks above. */
+.batch-file--converted {
+  border-color: var(--success);
+}
+
+.batch-file--failed {
+  border-color: var(--error);
+}
+
+.batch-file--skipped {
+  border-color: var(--text-muted);
+}
+
+.batch-file--running {
+  border-color: var(--accent);
+}
+
+.batch-file__badge {
+  flex-shrink: 0;
+  margin-right: 0.6rem;
+  font-size: 0.85rem;
+  line-height: 1;
+}
+
+.batch-file__badge--converted {
+  color: var(--success);
+}
+
+.batch-file__badge--failed {
+  color: var(--error);
+}
+
+.batch-file__badge--skipped {
+  color: var(--text-muted);
+}
+
+.batch-file__badge--running {
+  color: var(--accent);
+  /* The .status-bar__spinner idiom adapted to a solid dot: a spinning
+     border ring is invisible on a filled glyph, so the shared `pulse`
+     keyframe does the "alive" signalling instead. */
+  animation: pulse 1.2s ease-in-out infinite;
 }
 
 .batch-file__name {
   font-size: 0.85rem;
-  color: #e0e0e0;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -738,20 +828,20 @@ input[type='file'] {
 
 .batch-file__pages {
   font-size: 0.8rem;
-  color: #888;
+  color: var(--text-muted);
   flex-shrink: 0;
 }
 
 .conflict-dialog__title {
   font-size: 1.1rem;
   font-weight: 600;
-  color: #e0e0e0;
+  color: var(--text);
   margin-bottom: 0.75rem;
 }
 
 .conflict-dialog__text {
   font-size: 0.9rem;
-  color: #cdd6f4;
+  color: var(--text);
   margin-bottom: 0.5rem;
 }
 
@@ -763,16 +853,16 @@ input[type='file'] {
 
 .conflict-dialog__file {
   font-size: 0.85rem;
-  color: #f9e2af;
+  color: var(--warning);
   padding: 0.25rem 0.5rem;
-  background-color: rgba(249, 226, 175, 0.1);
+  background-color: color-mix(in srgb, var(--warning) 10%, transparent);
   border-radius: 4px;
   margin-bottom: 0.25rem;
 }
 
 .conflict-dialog__question {
   font-size: 0.95rem;
-  color: #e0e0e0;
+  color: var(--text);
   margin-bottom: 1rem;
   font-weight: 500;
 }
@@ -813,9 +903,9 @@ input[type='file'] {
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  background-color: #12122a;
+  background-color: var(--bg-sunken);
   border-radius: 8px;
-  border: 1px solid #2a2a4a;
+  border: 1px solid var(--surface);
   overflow: hidden;
 }
 
@@ -824,7 +914,7 @@ input[type='file'] {
   align-items: center;
   justify-content: space-between;
   padding: 0.75rem 1rem;
-  border-bottom: 1px solid #2a2a4a;
+  border-bottom: 1px solid var(--surface);
   flex-shrink: 0;
 }
 
@@ -838,13 +928,13 @@ input[type='file'] {
 .live-output-panel__file {
   font-size: 0.8rem;
   font-weight: 600;
-  color: #6c63ff;
+  color: var(--accent);
   white-space: nowrap;
 }
 
 .live-output-panel__filename {
   font-size: 0.8rem;
-  color: #e0e0e0;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -853,7 +943,7 @@ input[type='file'] {
 
 .live-output-panel__page {
   font-size: 0.8rem;
-  color: #ffd93d;
+  color: var(--warning);
   white-space: nowrap;
 }
 
@@ -865,13 +955,13 @@ input[type='file'] {
 
 .live-output-panel__progress {
   height: 3px;
-  background-color: #2a2a4a;
+  background-color: var(--surface);
   flex-shrink: 0;
 }
 
 .live-output-panel__progress-bar {
   height: 100%;
-  background-color: #6c63ff;
+  background-color: var(--accent);
   transition: width 0.3s ease;
 }
 
@@ -879,7 +969,7 @@ input[type='file'] {
   flex: 1;
   padding: 1rem;
   background-color: transparent;
-  color: #e0e0e0;
+  color: var(--text);
   border: none;
   border-radius: 0;
   font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
@@ -892,7 +982,7 @@ input[type='file'] {
 }
 
 .live-output-panel__output::placeholder {
-  color: #555;
+  color: color-mix(in srgb, var(--text-muted) 55%, transparent);
 }
 
 .live-output-panel__output:read-only {
@@ -927,7 +1017,7 @@ input[type='file'] {
   .config-overlay {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.65);
+    background: var(--scrim);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -935,13 +1025,13 @@ input[type='file'] {
   }
 
   .config-panel {
-    background: #1e1e2e;
-    color: #cdd6f4;
+    background: var(--bg);
+    color: var(--text);
     border-radius: 12px;
     padding: 32px;
     width: 420px;
     max-width: 90vw;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+    box-shadow: 0 8px 32px var(--shadow-color);
     /* The two-section form is much taller than the old flat one; without a
        cap the centered panel overflowed the viewport and clipped its top on
        short windows. Scroll inside the panel instead. */
@@ -952,7 +1042,7 @@ input[type='file'] {
   .config-panel h2 {
     margin: 0 0 24px;
     font-size: 1.25rem;
-    color: #cdd6f4;
+    color: var(--text);
   }
 
   /* Section scaffolding for the Documents (vision) / Audio (transcription)
@@ -971,6 +1061,25 @@ input[type='file'] {
     border-bottom: 1px solid var(--border);
   }
 
+  /* Decrypt-rescue notice (PLAN.md R1): the main process blanked these
+     credentials on load because safeStorage could not decrypt them, but the
+     rest of the config survived — name exactly what needs re-entry. Frame
+     and background take the --error accent over the panel background; the
+     sentence itself stays --text so it remains readable on the tint. */
+  .config-panel__decrypt-notice {
+    background: color-mix(in srgb, var(--error) 12%, var(--bg));
+    border: 1px solid var(--error);
+    border-radius: 8px;
+    padding: 12px 14px;
+    margin-bottom: 20px;
+  }
+
+  .config-panel__decrypt-notice-text {
+    color: var(--text);
+    font-size: 0.85rem;
+    line-height: 1.45;
+  }
+
   .form-group {
     display: flex;
     flex-direction: column;
@@ -980,7 +1089,7 @@ input[type='file'] {
 
   .form-group label {
     font-size: 0.85rem;
-    color: #a6adc8;
+    color: var(--text-muted);
     display: flex;
     align-items: center;
     gap: 6px;
@@ -988,8 +1097,8 @@ input[type='file'] {
 
   .required-badge {
     font-size: 0.7rem;
-    background: #f38ba8;
-    color: #1e1e2e;
+    background: var(--error);
+    color: var(--on-accent);
     padding: 1px 6px;
     border-radius: 4px;
     font-weight: 600;
@@ -997,10 +1106,10 @@ input[type='file'] {
 
   .form-group select,
   .form-group input {
-    background: #313244;
-    border: 1px solid #45475a;
+    background: var(--surface);
+    border: 1px solid var(--border);
     border-radius: 6px;
-    color: #cdd6f4;
+    color: var(--text);
     padding: 8px 12px;
     font-size: 0.9rem;
     outline: none;
@@ -1009,22 +1118,22 @@ input[type='file'] {
 
   .form-group select:focus,
   .form-group input:focus {
-    border-color: #89b4fa;
+    border-color: var(--accent);
   }
 
   .form-group input[aria-invalid='true'],
   .form-group select[aria-invalid='true'] {
-    border-color: #f38ba8;
+    border-color: var(--error);
   }
 
   .error {
     font-size: 0.75rem;
-    color: #f38ba8;
+    color: var(--error);
   }
 
   .form-hint {
     font-size: 0.75rem;
-    color: #a6adc8;
+    color: var(--text-muted);
   }
 
   .use-apikey-toggle {
@@ -1032,13 +1141,13 @@ input[type='file'] {
     align-items: center;
     gap: 6px;
     font-size: 0.8rem;
-    color: #a6adc8;
+    color: var(--text-muted);
     cursor: pointer;
     margin-bottom: 4px;
   }
 
   .use-apikey-toggle input[type='checkbox'] {
-    accent-color: #89b4fa;
+    accent-color: var(--accent);
     width: 14px;
     height: 14px;
     cursor: pointer;
@@ -1054,10 +1163,10 @@ input[type='file'] {
   }
 
   .toggle-visibility {
-    background: #313244;
-    border: 1px solid #45475a;
+    background: var(--surface);
+    border: 1px solid var(--border);
     border-radius: 6px;
-    color: #a6adc8;
+    color: var(--text-muted);
     padding: 0 12px;
     font-size: 0.8rem;
     cursor: pointer;
@@ -1066,7 +1175,7 @@ input[type='file'] {
   }
 
   .toggle-visibility:hover {
-    background: #45475a;
+    background: var(--border);
   }
 
   .model-row {
@@ -1082,9 +1191,9 @@ input[type='file'] {
   }
 
   .btn-fetch {
-    background: #89b4fa;
+    background: var(--accent);
     border: none;
-    color: #1e1e2e;
+    color: var(--on-accent);
     padding: 8px 14px;
     border-radius: 6px;
     cursor: pointer;
@@ -1112,8 +1221,8 @@ input[type='file'] {
 
   .btn-retry {
     background: transparent;
-    border: 1px solid #89b4fa;
-    color: #89b4fa;
+    border: 1px solid var(--accent);
+    color: var(--accent);
     padding: 2px 10px;
     border-radius: 4px;
     font-size: 0.75rem;
@@ -1122,7 +1231,7 @@ input[type='file'] {
   }
 
   .btn-retry:hover {
-    background: rgba(137, 180, 250, 0.15);
+    background: color-mix(in srgb, var(--accent) 15%, transparent);
   }
 
   .config-actions {
@@ -1134,8 +1243,8 @@ input[type='file'] {
 
   .btn-cancel {
     background: transparent;
-    border: 1px solid #45475a;
-    color: #a6adc8;
+    border: 1px solid var(--border);
+    color: var(--text-muted);
     padding: 8px 20px;
     border-radius: 6px;
     cursor: pointer;
@@ -1144,13 +1253,13 @@ input[type='file'] {
   }
 
   .btn-cancel:hover {
-    background: #313244;
+    background: var(--surface);
   }
 
   .btn-save {
-    background: #89b4fa;
+    background: var(--accent);
     border: none;
-    color: #1e1e2e;
+    color: var(--on-accent);
     padding: 8px 20px;
     border-radius: 6px;
     cursor: pointer;
@@ -1179,9 +1288,9 @@ input[type='file'] {
   }
 
   .btn-browse {
-    background: #89b4fa;
+    background: var(--accent);
     border: none;
-    color: #1e1e2e;
+    color: var(--on-accent);
     padding: 8px 14px;
     border-radius: 6px;
     cursor: pointer;
@@ -1197,8 +1306,8 @@ input[type='file'] {
 
   .btn-clear {
     background: transparent;
-    border: 1px solid #45475a;
-    color: #a6adc8;
+    border: 1px solid var(--border);
+    color: var(--text-muted);
     padding: 8px 12px;
     border-radius: 6px;
     cursor: pointer;
@@ -1207,5 +1316,5 @@ input[type='file'] {
   }
 
   .btn-clear:hover {
-    background: #313244;
+    background: var(--surface);
   }
