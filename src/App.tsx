@@ -1,10 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppConfig, loadConfig, saveConfig } from './services/config';
-import { resolveAudioSettings, resolveVisionSettings } from './services/providerDefaults';
+import { concurrencyFor, resolveAudioSettings, resolveVisionSettings } from './services/providerDefaults';
 import { convertImageToMarkdown, convertAudioToMarkdown, mergeUsage, UsageInfo } from './services/llm';
-import { renderPdfPages } from './utils/pdf';
+import { openPdfDocument } from './utils/pdf';
+import { pageSourceFromPdfDoc, singlePageSource, type PageSource } from './utils/pageSource';
 import { getFileKind, getAudioMimeType, type FileKind } from './utils/fileKind';
-import { PAGE_SEPARATOR, stripExtension, timestampedMarkdownName } from './utils/markdown';
+import { interruptedNotice, PAGE_SEPARATOR, stripExtension, timestampedMarkdownName } from './utils/markdown';
+import {
+  createOutcomes,
+  markOutcome,
+  markOutcomes,
+  outcomeTotals,
+  retryableIndices,
+  type JobOutcome,
+} from './utils/outcomes';
+import { runPool } from './utils/pool';
 import type { BatchFile, MediaFileType } from './types';
 import ImageUploader from './components/ImageUploader';
 import ImagePreview from './components/ImagePreview';
@@ -18,23 +28,34 @@ type ConflictStrategy = 'rename' | 'overwrite' | 'skip';
 /**
  * One file to convert. The batch and single-file flows used to run two
  * near-identical ~100-line loops; both now describe their work as jobs and
- * share one loop. `loadPages` is deferred so batch entries are only read from
- * disk when their turn comes.
+ * share one pool run (runPool + runJob in handleConvert). `loadPages` is
+ * deferred so batch entries are only read from disk when a worker claims
+ * them — and it resolves to a lazy `PageSource`, not a page array: pages are
+ * rendered one index at a time, strictly sequentially inside the file's own
+ * worker. That worker owns whatever the job loads and disposes it the moment
+ * the file's work is over.
  */
 interface ConversionJob {
   filename: string;
   kind: FileKind;
   /** Index into batchFiles, so the list can highlight the current file. */
   index: number;
-  loadPages: () => Promise<string[]>;
-  /** Set for batch entries, which are read from disk; undefined for a file
-   *  dropped straight into the window. Lets long audio be split by path. */
+  loadPages: () => Promise<PageSource>;
+  /** Set for batch entries and for a dropped single file whose on-disk path
+   *  the preload bridge could resolve; undefined only for path-less sources
+   *  (e.g. clipboard-style drops). Lets long audio be split by path instead
+   *  of shipping its base64 body across IPC. */
   sourcePath?: string;
 }
 
 export default function App() {
   const [config, setConfig] = useState<AppConfig | null>(null);
-  const [pages, setPages] = useState<string[]>([]);
+  // The page source backing the preview — a single-file load or the selected
+  // batch entry. Held by reference (a lazy PDF is an object, not an array of
+  // data URIs); pages render on demand, so nothing here scales with page
+  // count anymore. previewRef mirrors it for teardown paths that must not
+  // read a stale closure.
+  const [preview, setPreview] = useState<PageSource | null>(null);
   const [currentPage, setCurrentPage] = useState(0);
   const [isProcessing, setIsProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -45,11 +66,16 @@ export default function App() {
   const [batchFiles, setBatchFiles] = useState<Array<BatchFile | null>>([]);
   const [currentFileIndex, setCurrentFileIndex] = useState(0);
   const [batchStatus, setBatchStatus] = useState<'idle' | 'processing' | 'done' | 'error'>('idle');
-  const [filesConverted, setFilesConverted] = useState(0);
-  const [filesSkipped, setFilesSkipped] = useState(0);
-  const [filesFailed, setFilesFailed] = useState(0);
+  // R2: per-file conversion results, one slot per batch entry — or a single
+  // slot at index 0 in single-file mode. Replaces the three counters:
+  // StatusBar totals derive from it, BatchFileList badges rows from it, and
+  // retryableIndices(outcomes) drives "Retry failed only".
+  const [outcomes, setOutcomes] = useState<JobOutcome[]>([]);
   const outputFolder = config?.outputFolder || null;
   const [currentFilename, setCurrentFilename] = useState<string | null>(null);
+  // On-disk path of the single loaded file, when the drop carried one — only
+  // audio conversion uses it (path-based splitting); preview stays data-URI.
+  const [currentSourcePath, setCurrentSourcePath] = useState<string | null>(null);
   const [existingFiles, setExistingFiles] = useState<string[]>([]);
   const [showConflictDialog, setShowConflictDialog] = useState(false);
   const [liveOutput, setLiveOutput] = useState('');
@@ -61,8 +87,19 @@ export default function App() {
   // nothing ever set to a non-null value, so the mirroring effect never fired
   // and the ref kept the previous run's strategy forever.
   const conflictStrategyRef = useRef<ConflictStrategy | null>(null);
+  // Batch indices the open conflict dialog is scoped to ('Retry failed only'
+  // re-runs just those); null for a full run. A ref for the same reason as
+  // conflictStrategyRef: startWithStrategy fires before state is visible.
+  const retryIndicesRef = useRef<number[] | null>(null);
   const existingFilesRef = useRef(existingFiles);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const previewRef = useRef<PageSource | null>(null);
+  // Original File of a single-file PDF drop, kept so a conversion can open
+  // its own lazy handle (the preview's handle must survive the run).
+  const singlePdfFileRef = useRef<File | null>(null);
+  // Guards rapid batch selection: an open that resolves after a newer click
+  // must not replace the newer preview.
+  const selectSeqRef = useRef(0);
 
   // Streamed deltas are coalesced and flushed once per animation frame.
   // Applying every chunk immediately re-rendered the whole app per token.
@@ -101,9 +138,11 @@ export default function App() {
 
   useEffect(() => cancelPendingChunks, [cancelPendingChunks]);
 
-  // Accumulates usage across every request the current file's conversion
-  // makes (e.g. one per page for a multi-page PDF) so the total shown
-  // reflects the whole file, not just the last page.
+  // Accumulates usage across every request of the whole run — every page of
+  // every file — because with concurrent workers a per-file slot would just
+  // flicker whichever worker finished last. This also delivers the "batch
+  // usage totals" half of the Features TODO. Resets live in
+  // resetConversionState and at the top of each run, nowhere else.
   const handleUsage = useCallback((usage: UsageInfo) => {
     setUsageInfo(prev => mergeUsage(prev ?? undefined, usage) ?? null);
   }, []);
@@ -112,7 +151,9 @@ export default function App() {
   // for them), but a long recording sent through OpenRouter does get split
   // into several sequential chunks — reusing convertingPage's {current,
   // total} shape for that lets the same progress UI show real progress
-  // ("chunk 2 of 5") instead of a meaningless "page 1 of 1".
+  // ("chunk 2 of 5") instead of a meaningless "page 1 of 1". Under batch
+  // concurrency the worker calls it through a focus gate, so only the
+  // focused job's progress reaches the UI.
   const handleAudioProgress = useCallback((current: number, total: number) => {
     setConvertingPage({ current, total });
   }, []);
@@ -139,6 +180,29 @@ export default function App() {
     };
   }, []);
 
+  // Swaps the preview's page source, disposing whatever it replaces: a PDF
+  // handle left unreleased leaks a worker-side document per dropped PDF, so
+  // every replacement/reset/unmount funnels through here. Disposal errors are
+  // logged, never rethrown — teardown must not break the new input's flow.
+  const replacePreview = useCallback((next: PageSource | null) => {
+    const prev = previewRef.current;
+    previewRef.current = next;
+    setPreview(next);
+    if (prev?.dispose) {
+      prev.dispose().catch((err) => console.error('Failed to dispose page source:', err));
+    }
+  }, []);
+
+  // Replacements and new-input resets dispose through replacePreview above;
+  // this catches unmount (window close / HMR remount) with a handle still open.
+  useEffect(() => () => {
+    const open = previewRef.current;
+    previewRef.current = null;
+    if (open?.dispose) {
+      open.dispose().catch((err) => console.error('Failed to dispose page source:', err));
+    }
+  }, []);
+
   // Shared by every "new input arrived" handler; they previously repeated
   // these eleven setters almost verbatim.
   const resetConversionState = useCallback(() => {
@@ -146,38 +210,58 @@ export default function App() {
     setError(null);
     setConvertingPage(null);
     setBatchStatus('idle');
-    setFilesConverted(0);
-    setFilesSkipped(0);
-    setFilesFailed(0);
+    setOutcomes([]);
     setUsageInfo(null);
     setLiveOutputNow('');
     conflictStrategyRef.current = null;
+    retryIndicesRef.current = null;
     setExistingFiles([]);
     setShowConflictDialog(false);
-  }, [setLiveOutputNow]);
-
-  const handleSingleFileLoaded = useCallback((loadedPages: string[], filename: string) => {
-    resetConversionState();
-    setPages(loadedPages);
-    setBatchFiles([]);
-    setCurrentFilename(filename);
-  }, [resetConversionState]);
+    setCurrentSourcePath(null);
+    singlePdfFileRef.current = null;
+    replacePreview(null);
+  }, [setLiveOutputNow, replacePreview]);
 
   const handleImageLoaded = useCallback((dataUri: string, filename: string) => {
-    handleSingleFileLoaded([dataUri], filename);
-  }, [handleSingleFileLoaded]);
+    resetConversionState();
+    // resetConversionState nulls the source path, so an image load can never
+    // inherit a stale audio path.
+    replacePreview(singlePageSource(dataUri));
+    setBatchFiles([]);
+    setCurrentFilename(filename);
+  }, [resetConversionState, replacePreview]);
 
-  const handlePdfLoaded = useCallback((pdfPages: string[], filename: string) => {
-    handleSingleFileLoaded(pdfPages, filename);
-  }, [handleSingleFileLoaded]);
+  // A single-file PDF now comes up unparsed: the uploader used to render
+  // every page here and hand over a string[] — that array in React state is
+  // exactly what this replaces. The returned handle is owned by the preview
+  // (disposed by replacePreview / reset / unmount); the File is kept for the
+  // convert loop, which opens its own per-run handle. The openPdfDocument
+  // await is what the uploader's "Rendering PDF pages..." flag now covers.
+  const handlePdfFileSelected = useCallback(async (file: File) => {
+    // Open first: a corrupt PDF rejects here before any state is touched,
+    // matching the uploader catching render failures the same way.
+    const source = pageSourceFromPdfDoc(await openPdfDocument(file));
+    resetConversionState();
+    singlePdfFileRef.current = file;
+    replacePreview(source);
+    setBatchFiles([]);
+    setCurrentFilename(file.name);
+  }, [resetConversionState, replacePreview]);
 
-  const handleAudioLoaded = useCallback((dataUri: string, filename: string) => {
-    handleSingleFileLoaded([dataUri], filename);
-  }, [handleSingleFileLoaded]);
+  const handleAudioLoaded = useCallback((dataUri: string, filename: string, filePath: string) => {
+    resetConversionState();
+    // After the reset, which nulls the path — '' (path-less drop) also
+    // normalizes to null.
+    setCurrentSourcePath(filePath || null);
+    // One PageSource shape for every media kind: audio's single "page" is the
+    // recording data URI, which doubles as the <audio> preview source.
+    replacePreview(singlePageSource(dataUri));
+    setBatchFiles([]);
+    setCurrentFilename(filename);
+  }, [resetConversionState, replacePreview]);
 
   const handleFilesSelected = useCallback((files: BatchFile[]) => {
     resetConversionState();
-    setPages([]);
     setBatchFiles(files);
     setCurrentFileIndex(0);
     setCurrentFilename(null);
@@ -185,12 +269,11 @@ export default function App() {
 
   const handleRemoveImage = useCallback(() => {
     resetConversionState();
-    setPages([]);
     setBatchFiles([]);
     setCurrentFilename(null);
   }, [resetConversionState]);
 
-  const loadPagesFromPath = useCallback(async (filePath: string, fileType: MediaFileType): Promise<string[]> => {
+  const openPageSourceFromPath = useCallback(async (filePath: string, fileType: MediaFileType): Promise<PageSource> => {
     // Returning [] here made a pathless entry look like a zero-page document:
     // the conversion loop did nothing and the file was neither written nor
     // reported. Fail loudly instead — callers already handle the rejection.
@@ -203,13 +286,24 @@ export default function App() {
       // data URI that was decoded here with a per-character loop and wrapped
       // in a File — an extra encode, decode and copy of the whole document.
       const bytes = await window.electronAPI.readFileBytes(filePath);
-      return renderPdfPages(bytes);
+      // The caller owns the returned handle and must dispose it once the
+      // file's work is done — the convert loop does this per job, previews
+      // via replacePreview — or every PDF processed leaks a pdfjs document.
+      return pageSourceFromPdfDoc(await openPdfDocument(bytes));
     }
 
-    return [await window.electronAPI.readFileAsBase64(filePath)];
+    return singlePageSource(await window.electronAPI.readFileAsBase64(filePath));
   }, []);
 
-  const handleConvert = useCallback(async () => {
+  /**
+   * Runs the conversion. `onlyIndices` scopes the run to those batch slots
+   * ('Retry failed only', R2): jobs are filtered at construction, the pool
+   * run below stays the single batch/single-file path (a single-file batch
+   * is simply a pool of one). The first parameter is a dummy slot so a DOM
+   * event passed to `handleConvert` used as a `() => void` handler can never
+   * land in `onlyIndices`.
+   */
+  const handleConvert = useCallback(async (_event?: unknown, onlyIndices?: number[]) => {
     if (!config || !outputFolder) return;
 
     abortControllerRef.current?.abort();
@@ -218,9 +312,68 @@ export default function App() {
     abortControllerRef.current = abortController;
     const strategy = conflictStrategyRef.current;
     const existing = existingFilesRef.current;
-    // Tracked locally rather than read back from filesFailed state, since
+    // Tracked locally rather than read back from the outcomes state, since
     // state updates aren't visible synchronously within this same closure.
+    // (Outcomes also carry prior runs' failures on retry — hadFailure must
+    // describe *this* run only, to pick done vs error.)
     let hadFailure = false;
+
+    // Conflict-safe output name for a job, shared by the success path and the
+    // abort-partial path so the two can never drift apart.
+    const targetNameFor = (baseName: string, mdName: string): string =>
+      strategy === 'rename' && existing.includes(mdName)
+        ? timestampedMarkdownName(baseName)
+        : mdName;
+
+    // Live-preview focus (the rule is explained at the runPool call below):
+    // exactly one job — the lowest-index RUNNING one — may touch the
+    // streaming panel, the list highlight, or the page progress at a time,
+    // because the rAF chunk coalescer is a single shared slot. `focus.index`
+    // is read (never captured) by every worker's gated helpers, so a
+    // background job promoted on the focused job's completion starts
+    // streaming the moment it is promoted. Per-run state: fresh closure per
+    // handleConvert call, mutated only by this run's workers.
+    const runningIndices = new Set<number>();
+    const focus = { index: -1 };
+    const adoptFocus = (index: number) => {
+      focus.index = index;
+      setCurrentFileIndex(index);
+      // The preview is cleared at *adoption*, not at job start: a worker
+      // that starts in the background must not wipe the focused job's text.
+      setLiveOutputNow('');
+    };
+    const releaseFocus = (index: number) => {
+      runningIndices.delete(index);
+      if (focus.index !== index) return;
+      let lowest = -1;
+      for (const running of runningIndices) {
+        if (lowest === -1 || running < lowest) lowest = running;
+      }
+      // The last job out leaves its finished text on screen — focus simply
+      // goes idle until a new run adopts a job.
+      if (lowest === -1) focus.index = -1;
+      else adoptFocus(lowest);
+    };
+
+    /**
+     * Abort mid-file: the text streamed so far is still worth keeping, so it
+     * gets written — flagged with `interruptedNotice()` — under the same
+     * conflict-safe name the success path would use. Counts as a converted
+     * outcome flagged `partial` — the old counters' semantics. A failed write
+     * throws to the caller, which then marks the job as failed instead.
+     */
+    const writeAbortedPartial = async (index: number, baseName: string, mdName: string, partial: string) => {
+      const text = partial + interruptedNotice();
+      await window.electronAPI.writeFile(`${outputFolder}/${targetNameFor(baseName, mdName)}`, text, {
+        exclusive: strategy !== 'overwrite',
+      });
+      // Authoritative final value for this file: cancels queued deltas first
+      // so a late rAF flush can't re-append text already included here. Only
+      // while this job holds the preview — a background job's salvage must
+      // not overwrite the focused job's text.
+      if (focus.index === index) setLiveOutputNow(text);
+      setOutcomes((prev) => markOutcome(prev, index, { status: 'converted', partial: true }));
+    };
 
     const jobs: ConversionJob[] = batchFiles.length > 0
       ? batchFiles.flatMap((file, index) => (file
@@ -228,7 +381,7 @@ export default function App() {
           filename: file.filename,
           kind: (file.fileType === 'audio' ? 'audio' : 'document') as FileKind,
           index,
-          loadPages: () => loadPagesFromPath(file.filePath, file.fileType),
+          loadPages: () => openPageSourceFromPath(file.filePath, file.fileType),
           sourcePath: file.filePath,
         }]
         : []))
@@ -237,101 +390,254 @@ export default function App() {
           filename: currentFilename,
           kind: getFileKind(currentFilename),
           index: 0,
-          loadPages: async () => pages,
+          // Builds a fresh source per run instead of reusing the preview's:
+          // the worker disposes whatever it loads, yet the preview handle has
+          // to survive its own conversion — and a new input dropped mid-run
+          // (which disposes the preview) must not pull the ground out from
+          // under a running conversion, which used to hold its own page
+          // array. PDFs open their own lazy handle (must dispose — the
+          // worker does); images/audio just re-wrap one constant data URI.
+          loadPages: async (): Promise<PageSource> => {
+            const previewSource = previewRef.current;
+            if (!previewSource) {
+              throw new Error('No file is loaded to convert.');
+            }
+            if (singlePdfFileRef.current) {
+              return pageSourceFromPdfDoc(await openPdfDocument(singlePdfFileRef.current));
+            }
+            return singlePageSource(await previewSource.page(0));
+          },
+          // null (path-less drop / clipboard) → undefined → llm.ts keeps the
+          // reserved base64 split-audio fallback instead of the path form.
+          sourcePath: currentSourcePath ?? undefined,
         }]
         : [];
+
+    // Retry scoping happens at construction — the pool run below is not forked.
+    const activeJobs = onlyIndices
+      ? jobs.filter((job) => onlyIndices.includes(job.index))
+      : jobs;
+
+    // Batch size K for this run comes from providerDefaults.concurrencyFor
+    // (the single home of provider policy): hosted APIs take ~3 files in
+    // flight, single-GPU local servers stay serial. An audio job in the batch
+    // also pulls in the *resolved audio* provider's limit, so a
+    // hosted-vision + local-audio batch caps at the local server's 1 instead
+    // of jamming one GPU with concurrent transcriptions.
+    let concurrency = concurrencyFor(resolveVisionSettings(config).provider);
+    if (activeJobs.some((job) => job.kind === 'audio')) {
+      concurrency = Math.min(concurrency, concurrencyFor(resolveAudioSettings(config).provider));
+    }
 
     setIsProcessing(true);
     setError(null);
     setBatchStatus('processing');
-    setFilesConverted(0);
-    setFilesSkipped(0);
-    setFilesFailed(0);
+    // A full run gets a fresh slot per job (single-file mode: one slot at
+    // index 0). A retry leaves converted/skipped badges where they are and
+    // only re-queues the retried slots — clearing their stale error.
+    if (onlyIndices) {
+      setOutcomes((prev) => markOutcomes(prev, onlyIndices, {
+        status: 'pending',
+        error: undefined,
+        partial: undefined,
+      }));
+    } else {
+      setOutcomes(createOutcomes(batchFiles.length > 0 ? batchFiles.length : currentFilename ? 1 : 0));
+    }
+    // Usage is run-wide now (see handleUsage): reset once here, not per file.
+    setUsageInfo(null);
     setLiveOutputNow('');
 
-    try {
-      for (const job of jobs) {
-        if (abortController.signal.aborted) break;
+    /**
+     * Convert exactly one job: the old sequential for-of's per-iteration body,
+     * moved verbatim. Pages of one file stay strictly sequential (one request
+     * per page, results concatenated with PAGE_SEPARATOR, the worker owns and
+     * disposes its own PageSource), and every outcome mark goes through the
+     * functional setOutcomes, so concurrent workers can't clobber each other's
+     * slots. Only two kinds of edit: `break` became `return` (the pool drains
+     * the queue instead of a loop breaking out of it), and every live-preview
+     * /progress touch goes through the focus-gated helpers below.
+     */
+    const runJob = async (job: ConversionJob): Promise<void> => {
+      if (abortController.signal.aborted) return;
 
-        const baseName = stripExtension(job.filename);
-        const mdName = `${baseName}.md`;
+      const baseName = stripExtension(job.filename);
+      const mdName = `${baseName}.md`;
 
-        if (strategy === 'skip' && existing.includes(mdName)) {
-          setFilesSkipped((prev) => prev + 1);
-          continue;
-        }
+      // A skipped file never enters 'running' and never takes the focus.
+      if (strategy === 'skip' && existing.includes(mdName)) {
+        setOutcomes((prev) => markOutcome(prev, job.index, { status: 'skipped' }));
+        return;
+      }
 
-        setCurrentFileIndex(job.index);
+      runningIndices.add(job.index);
+      if (focus.index === -1 || job.index < focus.index) adoptFocus(job.index);
+      setOutcomes((prev) => markOutcome(prev, job.index, { status: 'running' }));
 
+      // The chunk coalescer, the preview panel and the progress bar are all
+      // single slots: only the focused job reaches them, background workers
+      // stream into a no-op (see the focus machinery earlier in this
+      // callback).
+      const focused = () => focus.index === job.index;
+      const showChunk = (chunk: string) => {
+        if (focused()) handleStreamChunk(chunk);
+      };
+      const showOutput = (text: string) => {
+        if (focused()) setLiveOutputNow(text);
+      };
+      const showProgress = (current: number, total: number) => {
+        if (focused()) handleAudioProgress(current, total);
+      };
+
+      // Declared outside the try so the catch and the abort-return can still
+      // reach whatever streamed before the abort.
+      let result = '';
+
+      try {
+        const source = await job.loadPages();
         try {
-          const jobPages = await job.loadPages();
-          setConvertingPage({ current: 1, total: jobPages.length });
-          setUsageInfo(null);
-          // Each file's live output stands alone, so clear the previous
-          // file's text rather than streaming this one onto the end of it.
-          setLiveOutputNow('');
-
-          let result = '';
+          showProgress(1, source.count);
+          // No per-file usage reset anymore — usageInfo is run-wide now
+          // (reset once at the top of the run) — and no per-file preview
+          // clear either: this job's text was cleared when it adopted the
+          // focus, or will be when it is promoted to it.
 
           if (job.kind === 'audio') {
             result = await convertAudioToMarkdown(
               config,
-              jobPages[0],
+              await source.page(0),
               getAudioMimeType(job.filename),
-              handleStreamChunk,
+              showChunk,
               abortController.signal,
               handleUsage,
-              handleAudioProgress,
+              showProgress,
               job.sourcePath,
             );
-            setLiveOutputNow(result);
+            showOutput(result);
           } else {
-            // One request per page, deliberately — sending a whole document at
-            // once would exhaust a local model's context. Do not batch these.
-            for (let p = 0; p < jobPages.length; p++) {
+            // One request per page, deliberately — sending a whole document
+            // at once would exhaust a local model's context. Do not batch
+            // these. Each page also only exists as a data URI for the
+            // duration of its own request: the source renders on demand and
+            // the binding is overwritten next iteration, so a long PDF
+            // costs O(1 page) of memory instead of every page at once.
+            // Batch concurrency is file-level only — this page loop never
+            // overlaps, focused or not.
+            for (let p = 0; p < source.count; p++) {
               if (abortController.signal.aborted) break;
 
-              setConvertingPage({ current: p + 1, total: jobPages.length });
+              showProgress(p + 1, source.count);
 
+              const pageUri = await source.page(p);
               result += await convertImageToMarkdown(
                 config,
-                jobPages[p],
-                handleStreamChunk,
+                pageUri,
+                showChunk,
                 abortController.signal,
                 handleUsage,
               );
 
-              if (p < jobPages.length - 1) result += PAGE_SEPARATOR;
+              if (p < source.count - 1) result += PAGE_SEPARATOR;
 
-              setLiveOutputNow(result);
+              showOutput(result);
             }
           }
 
-          if (abortController.signal.aborted) break;
+          if (abortController.signal.aborted) {
+            // Aborting used to throw this file's accumulated text away; keep
+            // it instead, flagged as partial. Nothing streamed (e.g. an
+            // abort before the first token) still writes nothing, as before.
+            // A failed partial write falls to the catch below, which counts
+            // the job as failed — it retries the write, then ends this
+            // worker.
+            if (result) {
+              await writeAbortedPartial(job.index, baseName, mdName, result);
+            }
+            return;
+          }
 
           // An empty result used to fall through every branch: not written,
-          // not counted as converted, not counted as failed — the file simply
-          // vanished from the summary. Treat it as a failure instead.
+          // not counted as converted, not counted as failed — the file
+          // simply vanished from the summary. Treat it as a failure instead.
           if (!result) {
             throw new Error(`No text was produced for ${job.filename}`);
           }
 
-          const targetName = strategy === 'rename' && existing.includes(mdName)
-            ? timestampedMarkdownName(baseName)
-            : mdName;
+          const targetName = targetNameFor(baseName, mdName);
 
-          // Always awaited inside this try/catch: a failed write must land in
-          // filesFailed, never silently count as converted.
-          await window.electronAPI.writeFile(`${outputFolder}/${targetName}`, result);
-          setFilesConverted((prev) => prev + 1);
-        } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : 'An unknown error occurred';
-          console.error(`Failed to convert ${job.filename}:`, err);
-          setError(message);
-          setFilesFailed((prev) => prev + 1);
-          hadFailure = true;
+          // Always awaited inside this try/catch: a failed write must land
+          // as a failed outcome, never silently count as converted.
+          // Exclusive unless the user explicitly chose 'overwrite': the
+          // fileExists conflict check ran *before* conversion, so a file can
+          // appear at this path during the LLM round-trip (TOCTOU) — fail
+          // the job on EEXIST instead of clobbering it. 'rename' already
+          // picked a timestamped name, so an EEXIST under it is a genuine
+          // race.
+          await window.electronAPI.writeFile(`${outputFolder}/${targetName}`, result, {
+            exclusive: strategy !== 'overwrite',
+          });
+          setOutcomes((prev) => markOutcome(prev, job.index, { status: 'converted' }));
+        } finally {
+          // Free this file's pages the moment its work is done — success,
+          // abort-return or failure alike — so a batch never accumulates one
+          // open document per processed PDF (with K>1, one per in-flight
+          // worker). Teardown must not reclassify a converted file, so
+          // errors are logged, not thrown.
+          if (source.dispose) {
+            await source.dispose().catch((disposeErr) => {
+              console.error(`Failed to release pages for ${job.filename}:`, disposeErr);
+            });
+          }
         }
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : 'An unknown error occurred';
+        console.error(`Failed to convert ${job.filename}:`, err);
+        if (abortController.signal.aborted && result) {
+          // The abort rejection threw out of the request while this file
+          // still had streamed text — salvage it as a partial file rather
+          // than losing it to a failed outcome. Only a failed partial write
+          // counts as a failure; either way this worker is done, and the
+          // pool's abort check keeps it from pulling another job.
+          try {
+            await writeAbortedPartial(job.index, baseName, mdName, result);
+          } catch (writeErr: unknown) {
+            console.error(`Failed to write partial output for ${job.filename}:`, writeErr);
+            setOutcomes((prev) => markOutcome(prev, job.index, { status: 'failed', error: message }));
+            hadFailure = true;
+          }
+          return;
+        }
+        // The per-file error lives on the outcome (badge tooltip, and the
+        // input to 'Retry failed only') — not in the app-wide `error`
+        // string, so the status bar can show the run summary instead of
+        // the last raw message.
+        setOutcomes((prev) => markOutcome(prev, job.index, { status: 'failed', error: message }));
+        hadFailure = true;
+      } finally {
+        // Always free the running slot — and hand the preview to the lowest
+        // still-running job when this worker held the focus.
+        releaseFocus(job.index);
       }
+    };
+
+    // ── Batch concurrency (PLAN P1) ─────────────────────────────────────────
+    // K comes from providerDefaults.concurrencyFor (computed above): hosted
+    // APIs fan a batch out to 3 files, single-GPU local servers (and any
+    // batch containing audio on such a server) stay at 1 — and runPool's
+    // limit=1 lane is exactly the old sequential for-of over activeJobs, so
+    // local providers see zero behavioral change. Pages of one file stay
+    // strictly sequential inside runJob regardless of K.
+    //
+    // Focus rule: the rAF chunk coalescer, the preview panel, the list
+    // highlight and the progress bar are single shared slots, so exactly one
+    // job streams at a time — the lowest-index RUNNING one. runJob registers
+    // itself in runningIndices and adopts the focus when it is the lowest
+    // (preview cleared at *adoption*, never at background job start); when
+    // the focused job finishes, releaseFocus promotes the lowest job still
+    // running. Deltas from non-focused workers are dropped rather than
+    // interleaved into a panel that would scramble them.
+    try {
+      await runPool(activeJobs, concurrency, runJob, abortController.signal);
 
       if (abortController.signal.aborted) {
         setBatchStatus('error');
@@ -353,10 +659,16 @@ export default function App() {
       setIsProcessing(false);
       setConvertingPage(null);
       abortControllerRef.current = null;
+      // Anything still 'running' here (an abort that streamed nothing, or an
+      // unexpected throw outside the pool workers) wrote nothing and counted
+      // as nothing before R2 — badge it back to pending rather than a spinner
+      // that spins forever.
+      setOutcomes((prev) => prev.map((o) => (o.status === 'running' ? { status: 'pending' as const } : o)));
     }
   }, [
-    config, pages, batchFiles, outputFolder, currentFilename, loadPagesFromPath,
-    handleStreamChunk, handleUsage, handleAudioProgress, setLiveOutputNow,
+    config, batchFiles, outputFolder, currentFilename, currentSourcePath,
+    openPageSourceFromPath, handleStreamChunk, handleUsage, handleAudioProgress,
+    setLiveOutputNow,
   ]);
 
   const handleAbort = useCallback(() => {
@@ -372,13 +684,28 @@ export default function App() {
     }
   }, [outputFolder]);
 
-  const handleConvertWithFolder = useCallback(async () => {
+  /**
+   * The shared conflict-check flow (R2): sweep the output folder for the
+   * .md names this run would write, then start immediately or hand off to
+   * the conflict dialog. `indices` scopes both the sweep and the run — the
+   * plain Convert button passes nothing, 'Retry failed only' passes the
+   * failed job indices. When the dialog opens, the scoping rides in
+   * retryIndicesRef because startWithStrategy fires before state is visible.
+   */
+  const runWithConflictCheck = useCallback(async (indices?: number[]) => {
     if (typeof window.electronAPI === 'undefined') return;
     if (!outputFolder) return;
 
-    const targetFiles = batchFiles.length > 0
-      ? batchFiles.flatMap((f) => (f ? [`${stripExtension(f.filename)}.md`] : []))
-      : currentFilename ? [`${stripExtension(currentFilename)}.md`] : [];
+    retryIndicesRef.current = indices ?? null;
+
+    const targets: Array<{ index: number; mdName: string }> = batchFiles.length > 0
+      ? batchFiles.flatMap((f, i) => (f ? [{ index: i, mdName: `${stripExtension(f.filename)}.md` }] : []))
+      : currentFilename ? [{ index: 0, mdName: `${stripExtension(currentFilename)}.md` }] : [];
+
+    const targetFiles = (indices
+      ? targets.filter((t) => indices.includes(t.index))
+      : targets
+    ).map((t) => t.mdName);
 
     const existing: string[] = [];
     for (const filename of targetFiles) {
@@ -393,8 +720,18 @@ export default function App() {
       return;
     }
 
-    await handleConvert();
+    await handleConvert(undefined, indices);
   }, [outputFolder, batchFiles, currentFilename, handleConvert]);
+
+  const handleConvertWithFolder = useCallback(
+    () => runWithConflictCheck(),
+    [runWithConflictCheck],
+  );
+
+  const handleRetryFailed = useCallback(() => {
+    const indices = retryableIndices(outcomes);
+    if (indices.length > 0) void runWithConflictCheck(indices);
+  }, [outcomes, runWithConflictCheck]);
 
   // Stable so ConfigPanel's Esc-key effect doesn't re-attach on every App render.
   const closeConfig = useCallback(() => setShowConfig(false), []);
@@ -409,23 +746,38 @@ export default function App() {
     }
   }, []);
 
+  // Opens a lazy preview source for the clicked entry — a PDF is parsed, not
+  // rasterized; ImagePreview renders only the page on display (page 0 at
+  // first) instead of the whole document. replacePreview disposes the
+  // previously selected entry's source.
   const handleSelectBatchFile = useCallback(async (index: number) => {
     const file = batchFiles[index];
     if (!file) return;
 
+    const seq = ++selectSeqRef.current;
     setCurrentFileIndex(index);
     try {
-      const loaded = await loadPagesFromPath(file.filePath, file.fileType);
-      setPages(loaded);
+      const source = await openPageSourceFromPath(file.filePath, file.fileType);
+      if (seq !== selectSeqRef.current) {
+        // A newer click won while this was loading — drop this handle rather
+        // than leak it or show the wrong file.
+        if (source.dispose) {
+          source.dispose().catch((err) => console.error('Failed to dispose page source:', err));
+        }
+        return;
+      }
+      replacePreview(source);
       setCurrentPage(0);
     } catch (err: unknown) {
+      if (seq !== selectSeqRef.current) return;
       setError(err instanceof Error ? err.message : 'Failed to load file preview');
     }
-  }, [batchFiles, loadPagesFromPath]);
+  }, [batchFiles, openPageSourceFromPath, replacePreview]);
 
   const dismissConflictDialog = useCallback(() => {
     setShowConflictDialog(false);
     conflictStrategyRef.current = null;
+    retryIndicesRef.current = null;
     setExistingFiles([]);
   }, []);
 
@@ -443,17 +795,22 @@ export default function App() {
   const startWithStrategy = useCallback((strategy: ConflictStrategy) => {
     conflictStrategyRef.current = strategy;
     setShowConflictDialog(false);
-    void handleConvert();
+    // Whatever runWithConflictCheck queued: the failed indices on a scoped
+    // retry, null on a plain Convert run.
+    void handleConvert(undefined, retryIndicesRef.current ?? undefined);
   }, [handleConvert]);
 
-  const hasPages = pages.length > 0;
+  const hasPreview = preview !== null;
   const hasBatchFiles = batchFiles.length > 0;
-  const currentImage = hasPages ? pages[currentPage] ?? pages[0]! : null;
   const isMac = typeof window.electronAPI !== 'undefined' && window.electronAPI.platform === 'darwin';
   const validFileCount = useMemo(
     () => batchFiles.reduce((n, file) => (file ? n + 1 : n), 0),
     [batchFiles],
   );
+
+  // StatusBar summary numbers derived from the outcomes (R2) instead of the
+  // retired per-counter setters.
+  const totals = useMemo(() => outcomeTotals(outcomes), [outcomes]);
 
   // Which model is/will be used for whatever's currently loaded. With the
   // audio-provider split this has to come from the same resolvers the
@@ -473,7 +830,8 @@ export default function App() {
   // loaded" handler runs resetConversionState, which puts batchStatus back to
   // 'idle'. A run that produced no text (everything skipped) has nothing to
   // show, so it doesn't linger. A failed run isn't held open either: the
-  // status bar carries the error, and the Convert button stays enabled.
+  // status bar carries the summary and each failed row's badge carries its
+  // error, and the Convert button stays enabled.
   const showLiveOutput = batchStatus === 'processing'
     || (batchStatus === 'done' && liveOutput.length > 0);
 
@@ -483,14 +841,15 @@ export default function App() {
     <BatchFileList
       files={batchFiles}
       currentIndex={currentFileIndex}
-      showClear={!hasPages && !pdfLoading}
+      outcomes={outcomes}
+      showClear={!hasPreview && !pdfLoading}
       onSelect={handleSelectBatchFile}
       onClear={handleRemoveImage}
     />
-  ) : (!hasPages || pdfLoading) ? (
+  ) : (!hasPreview || pdfLoading) ? (
     <ImageUploader
       onImageSelect={handleImageLoaded}
-      onPdfSelect={handlePdfLoaded}
+      onPdfSelect={handlePdfFileSelected}
       onAudioSelect={handleAudioLoaded}
       onFilesSelected={handleFilesSelected}
       onLoadingState={setPdfLoading}
@@ -498,10 +857,9 @@ export default function App() {
     />
   ) : (
     <ImagePreview
-      image={currentImage!}
+      source={preview!}
       filename={currentFilename ?? undefined}
       onReplace={handleRemoveImage}
-      totalPages={pages.length}
       currentPage={currentPage}
       onPageChange={setCurrentPage}
     />
@@ -557,15 +915,15 @@ export default function App() {
       <StatusBar
         isProcessing={isProcessing}
         error={error}
-        hasImage={hasPages || hasBatchFiles}
+        hasImage={hasPreview || hasBatchFiles}
         hasConfig={!!config}
         convertingPage={convertingPage}
         isAudio={isAudio}
         batchStatus={batchStatus}
         totalFiles={validFileCount}
-        filesConverted={filesConverted}
-        filesSkipped={filesSkipped}
-        filesFailed={filesFailed}
+        filesConverted={totals.converted}
+        filesSkipped={totals.skipped}
+        filesFailed={totals.failed}
         outputFolder={outputFolder}
         showConflictDialog={showConflictDialog}
         activeModel={activeModel}
@@ -573,6 +931,7 @@ export default function App() {
         onConvert={handleConvert}
         onAbort={handleAbort}
         onConvertWithFolder={handleConvertWithFolder}
+        onRetryFailed={handleRetryFailed}
         onOpenFolder={handleOpenFolder}
       />
 

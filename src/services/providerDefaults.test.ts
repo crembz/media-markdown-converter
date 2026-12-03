@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import type { AppConfig } from '../types';
-import { resolveAudioSettings, resolveVisionSettings, supportsAudio } from './providerDefaults';
+import type { AppConfig, LLMProvider } from '../types';
+import {
+  PROVIDER_DEFAULTS,
+  concurrencyFor,
+  resolveAudioSettings,
+  resolveVisionSettings,
+  supportsAudio,
+} from './providerDefaults';
 
 /** A minimal, fully-vision config; audio overrides are layered in per test. */
 function configWith(overrides: Partial<AppConfig> = {}): AppConfig {
@@ -156,5 +162,32 @@ describe('resolveAudioSettings with an explicit audioProvider', () => {
       baseUrl: 'http://localhost:1234/v1',
       useApiKey: false,
     });
+  });
+});
+
+describe('concurrencyFor', () => {
+  it('allows 3 in-flight files against every hosted provider', () => {
+    for (const provider of ['openai', 'anthropic', 'gemini', 'mistral', 'openrouter'] as const) {
+      expect(concurrencyFor(provider)).toBe(3);
+    }
+  });
+
+  it('keeps single-GPU self-hosted servers serial', () => {
+    // One model resident in VRAM: concurrent files only queue behind each
+    // other (or offload/OOM), so batch concurrency buys nothing there.
+    for (const provider of ['lmstudio', 'ollama', 'openai-compatible'] as const) {
+      expect(concurrencyFor(provider)).toBe(1);
+    }
+  });
+
+  it('classifies every provider in the defaults table', () => {
+    // A provider added to PROVIDER_DEFAULTS without being classified here
+    // would silently default to serial (or worse, hosted fan-out); the only
+    // legal values are the two the plan defines.
+    const providers = Object.keys(PROVIDER_DEFAULTS) as LLMProvider[];
+    expect(providers.length).toBeGreaterThanOrEqual(8);
+    for (const provider of providers) {
+      expect([1, 3]).toContain(concurrencyFor(provider));
+    }
   });
 });

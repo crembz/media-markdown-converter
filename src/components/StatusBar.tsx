@@ -20,6 +20,9 @@ interface StatusBarProps {
   activeModel: string | null;
   usageInfo: UsageInfo | null;
   onConvertWithFolder: () => void;
+  /** Re-run just the failed batch entries (R2); App wires it to
+   *  retryableIndices(outcomes) through the conflict-check flow. */
+  onRetryFailed: () => void;
   onOpenFolder: () => void;
 }
 
@@ -31,25 +34,30 @@ function formatUsage(usage: UsageInfo): string | null {
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
-const SUMMARY_COLORS = {
-  converted: '#4ade80',
-  skipped: '#facc15',
-  failed: '#f87171',
-} as const;
+/** Colours come from styles.css (status-bar__summary-item--*), not inline
+ * literals: the dark-theme skill bans inline styles for static values and
+ * these three Tailwind-ish hexes were a third palette next to the legacy
+ * purple and Catppuccin ones (PLAN.md C4 unified them). */
+const SUMMARY_CLASSES: Record<'converted' | 'skipped' | 'failed', string> = {
+  converted: 'status-bar__summary-item--converted',
+  skipped: 'status-bar__summary-item--skipped',
+  failed: 'status-bar__summary-item--failed',
+};
 
-/** Coloured "3 converted, 1 skipped" line; null when every count is zero. */
+/** Coloured "3 converted, 1 skipped" line (totals App derives from the
+per-file outcomes); null when every count is zero. */
 function renderSummary(converted: number, skipped: number, failed: number): React.ReactNode | null {
-  const items: { label: string; color: string }[] = [];
-  if (converted > 0) items.push({ label: `${converted} converted`, color: SUMMARY_COLORS.converted });
-  if (skipped > 0) items.push({ label: `${skipped} skipped`, color: SUMMARY_COLORS.skipped });
-  if (failed > 0) items.push({ label: `${failed} failed`, color: SUMMARY_COLORS.failed });
+  const items: { label: string; kind: keyof typeof SUMMARY_CLASSES }[] = [];
+  if (converted > 0) items.push({ label: `${converted} converted`, kind: 'converted' });
+  if (skipped > 0) items.push({ label: `${skipped} skipped`, kind: 'skipped' });
+  if (failed > 0) items.push({ label: `${failed} failed`, kind: 'failed' });
 
   if (items.length === 0) return null;
 
   return items.map((item, i) => (
     <span key={item.label}>
       {i > 0 && ', '}
-      <span style={{ color: item.color }}>{item.label}</span>
+      <span className={SUMMARY_CLASSES[item.kind]}>{item.label}</span>
     </span>
   ));
 }
@@ -99,6 +107,7 @@ function StatusBar({
   activeModel,
   usageInfo,
   onConvertWithFolder,
+  onRetryFailed,
   onOpenFolder,
 }: StatusBarProps): React.ReactElement {
   // Every branch below assigns both, so no initialiser is needed — the `''`
@@ -169,6 +178,12 @@ function StatusBar({
             disabled={!hasConfig || !hasImage || !outputFolder || batchStatus === 'done'}
           >
             Convert
+          </button>
+        )}
+
+        {(batchStatus === 'done' || batchStatus === 'error') && filesFailed > 0 && (
+          <button className="btn-secondary" onClick={onRetryFailed}>
+            Retry {filesFailed} failed
           </button>
         )}
 

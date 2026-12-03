@@ -1,10 +1,15 @@
 import { useState, useRef, useCallback, useEffect, memo } from 'react';
+import { cachePage, type PageSource } from '../utils/pageSource';
 
 interface ImagePreviewProps {
-  image: string;
+  /**
+   * Pages come from a lazy source (a PDF renders on demand; an image/audio
+   * file returns its one constant data URI). Identity matters: memo() and the
+   * page cache below both key on it, so App keeps it stable between renders.
+   */
+  source: PageSource;
   filename?: string;
   onReplace: () => void;
-  totalPages?: number;
   currentPage?: number;
   onPageChange?: (page: number) => void;
 }
@@ -16,12 +21,27 @@ function extractDimensions(img: HTMLImageElement): { width: number; height: numb
   };
 }
 
-function ImagePreview({ image, filename, onReplace, totalPages, currentPage, onPageChange }: ImagePreviewProps) {
+function ImagePreview({ source, filename, onReplace, currentPage = 0, onPageChange }: ImagePreviewProps) {
   const [scale, setScale] = useState<number>(1);
   const [dimensions, setDimensions] = useState<{ width: number; height: number } | null>(null);
+  // The current page's data URI, rendered on demand by the effect below —
+  // the component never holds more than this plus the small revisit cache.
+  const [pageUri, setPageUri] = useState<string | null>(null);
+  const [pageError, setPageError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const isMultiPage = totalPages && totalPages > 1;
-  const isAudio = image.startsWith('data:audio/');
+  // Last PAGE_CACHE_LIMIT rendered pages, keyed by index, so walking
+  // Prev/Next back over them is instant instead of re-rasterizing.
+  const pageCacheRef = useRef(new Map<number, string>());
+  const cacheOwnerRef = useRef<PageSource | null>(null);
+  const isMultiPage = source.count > 1;
+  // Audio previews are exactly what the URI says they are — the old prop was
+  // a data URI too, so the branch keys unchanged; only how the URI arrives
+  // (page 0 of the source) is new.
+  const isAudio = pageUri !== null && pageUri.startsWith('data:audio/');
+
+  // Rebind per source so a PageSource implementation that uses `this` stays
+  // valid and the effect below only depends on `loadPage`.
+  const loadPage = useCallback((index: number) => source.page(index), [source]);
 
   const handleLoad = useCallback(
     (e: React.SyntheticEvent<HTMLImageElement>) => {
@@ -45,21 +65,52 @@ function ImagePreview({ image, filename, onReplace, totalPages, currentPage, onP
   }, []);
 
   const handlePrevPage = useCallback(() => {
-    if (onPageChange && currentPage && currentPage > 0) {
+    if (onPageChange && currentPage > 0) {
       onPageChange(currentPage - 1);
     }
   }, [onPageChange, currentPage]);
 
   const handleNextPage = useCallback(() => {
-    if (onPageChange && currentPage !== undefined && totalPages && currentPage < totalPages - 1) {
+    if (onPageChange && currentPage < source.count - 1) {
       onPageChange(currentPage + 1);
     }
-  }, [onPageChange, currentPage, totalPages]);
+  }, [onPageChange, currentPage, source.count]);
+
+  useEffect(() => {
+    // A new source (different file) invalidates the previous file's pages.
+    if (cacheOwnerRef.current !== source) {
+      cacheOwnerRef.current = source;
+      pageCacheRef.current.clear();
+    }
+    let cancelled = false;
+    const cached = pageCacheRef.current.get(currentPage);
+    const request = cached !== undefined ? Promise.resolve(cached) : loadPage(currentPage);
+    // setState only inside the callbacks (never synchronously in the effect
+    // body) so a cache hit costs a microtask, not a cascade warning — see
+    // the react-hooks note in eslint.config.js.
+    request.then(
+      (uri) => {
+        if (cancelled) return;
+        if (cached === undefined) cachePage(pageCacheRef.current, currentPage, uri);
+        setPageError(null);
+        setPageUri(uri);
+      },
+      (err: unknown) => {
+        if (cancelled) return;
+        console.error(`Failed to render page ${currentPage}:`, err);
+        setPageUri(null);
+        setPageError(err instanceof Error ? err.message : 'Failed to render page');
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [loadPage, source, currentPage]);
 
   useEffect(() => {
     setScale(1);
     setDimensions(null);
-  }, [image]);
+  }, [pageUri]);
 
   // React attaches `wheel` as a passive listener at the root, so
   // e.preventDefault() inside an onWheel prop is a no-op — a native
@@ -67,11 +118,12 @@ function ImagePreview({ image, filename, onReplace, totalPages, currentPage, onP
   // underneath while zooming.
   useEffect(() => {
     const el = containerRef.current;
-    // The audio branch renders early and never mounts this div.
+    // The audio branch renders early and never mounts this div; while a page
+    // is still rendering there is no image container either.
     if (!el) return;
     el.addEventListener('wheel', handleWheel, { passive: false });
     return () => el.removeEventListener('wheel', handleWheel);
-  }, [handleWheel]);
+  }, [handleWheel, pageUri]);
 
   if (isAudio) {
     return (
@@ -85,7 +137,7 @@ function ImagePreview({ image, filename, onReplace, totalPages, currentPage, onP
         </div>
 
         <div className="image-preview__container">
-          <audio controls src={image} style={{ width: '100%', maxWidth: 480 }} />
+          <audio controls src={pageUri!} style={{ width: '100%', maxWidth: 480 }} />
         </div>
       </div>
     );
@@ -102,7 +154,7 @@ function ImagePreview({ image, filename, onReplace, totalPages, currentPage, onP
         )}
         {isMultiPage && (
           <span className="image-preview__pagenum">
-            Page {currentPage! + 1} / {totalPages}
+            Page {currentPage + 1} / {source.count}
           </span>
         )}
         <span className="image-preview__zoom">{Math.round(scale * 100)}%</span>
@@ -111,7 +163,7 @@ function ImagePreview({ image, filename, onReplace, totalPages, currentPage, onP
             <button type="button" className="btn-secondary" onClick={handlePrevPage} disabled={!currentPage}>
               Prev
             </button>
-            <button type="button" className="btn-secondary" onClick={handleNextPage} disabled={currentPage !== undefined && currentPage >= (totalPages! - 1)}>
+            <button type="button" className="btn-secondary" onClick={handleNextPage} disabled={currentPage >= source.count - 1}>
               Next
             </button>
           </>
@@ -128,18 +180,26 @@ function ImagePreview({ image, filename, onReplace, totalPages, currentPage, onP
         ref={containerRef}
         className="image-preview__container"
       >
-        <img
-          src={image}
-          alt="Uploaded document"
-          className="image-preview__image"
-          style={{ transform: `scale(${scale})` }}
-          onLoad={handleLoad}
-        />
+        {pageUri ? (
+          <img
+            src={pageUri}
+            alt="Uploaded document"
+            className="image-preview__image"
+            style={{ transform: `scale(${scale})` }}
+            onLoad={handleLoad}
+          />
+        ) : (
+          <p className="image-preview__rendering">
+            {pageError ?? 'Rendering page…'}
+          </p>
+        )}
       </div>
     </div>
   );
 }
 
-// Memoized: the `image` prop is a large data URI and App re-renders often
-// during conversion; without this the preview re-renders on every update.
+// Memoized: App re-renders often during conversion (every streamed chunk),
+// and re-rendering the preview means re-decoding nothing less than re-running
+// its effects. Meaningful because `source`/`onPageChange` are stable
+// references in App state and `currentPage` only changes on navigation.
 export default memo(ImagePreview);

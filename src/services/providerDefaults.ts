@@ -87,6 +87,37 @@ export const PROVIDER_DEFAULTS: Record<string, Omit<AppConfig, 'apiKey'>> = {
   },
 };
 
+// Providers whose API can absorb several files of a batch in flight. Local
+// servers are deliberately absent: one model sits resident in VRAM, so a
+// second concurrent request just queues behind the first (or offloads/OOMs)
+// while a hosted endpoint handles three comfortably.
+const HOSTED_PROVIDERS = new Set<string>([
+  'openai',
+  'anthropic',
+  'gemini',
+  'mistral',
+  'openrouter',
+]);
+
+/** How many batch files may convert at once against a hosted API. */
+const HOSTED_CONCURRENCY = 3;
+
+/**
+ * How many files of a batch may convert concurrently against this provider:
+ * 3 for hosted APIs, 1 for the single-GPU self-hosted servers (lmstudio,
+ * ollama, openai-compatible) so those batches stay strictly serial. Callers
+ * that mix pipelines (a batch with audio jobs on a different provider) take
+ * the min across the providers involved — see handleConvert in App.tsx.
+ *
+ * A deliberate constant, not a setting: no Settings UI yet (PLAN P1,
+ * decision point #1 — prove the pool + tests first, add the knob later).
+ * Keep every provider in PROVIDER_DEFAULTS deliberately classified;
+ * providerDefaults.test.ts asserts the table is fully covered.
+ */
+export function concurrencyFor(provider: LLMProvider): number {
+  return HOSTED_PROVIDERS.has(provider) ? HOSTED_CONCURRENCY : 1;
+}
+
 export function getDefaultConfig(provider: string): AppConfig {
   const defaults = PROVIDER_DEFAULTS[provider];
   if (!defaults) {

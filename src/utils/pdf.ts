@@ -1,6 +1,7 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import PdfJsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&url';
 import { JPEG_QUALITY, fitScale } from './image';
+import { pdfPageNumber } from './pageSource';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = PdfJsWorker;
 
@@ -41,13 +42,34 @@ async function renderPageToDataUri(pdf: pdfjsLib.PDFDocumentProxy, pageNum: numb
 }
 
 /**
- * Renders every page to its own JPEG data URI.
+ * A opened PDF whose pages render on demand. The pdfjs document proxy stays
+ * open inside the handle — `renderPage` renders one page at a time and
+ * `destroy()` releases the document. Callers that open a handle own it and
+ * MUST call `destroy()` when done (or leak a worker-side doc per dropped
+ * PDF); `destroy()` is idempotent so shared teardown paths can't double-fire.
  *
- * One entry per page, by design: callers send them to the LLM one request at a
- * time so a local model's context isn't swamped by a large document. Do not
- * change this to concatenate or batch pages.
+ * Page indexes are 0-based at this boundary; the pdfjs 1-based mapping lives
+ * in `pdfPageNumber` (src/utils/pageSource.ts), shared with tests.
  */
-export async function renderPdfPages(source: File | Uint8Array): Promise<string[]> {
+export interface PdfDocHandle {
+  readonly numPages: number;
+  /** Renders page `index0` (0-based) to its own JPEG data URI. */
+  renderPage(index0: number): Promise<string>;
+  destroy(): Promise<void>;
+}
+
+/**
+ * Parses a PDF and returns a lazy handle over it. Only the document
+ * structure is touched here — no page is rasterized until `renderPage` is
+ * called — which is the whole point: a 200-page scan used to cost 200 JPEG
+ * data URIs held in React state up front, and previews/conversions almost
+ * never look at most of them.
+ *
+ * Each page still renders to its own data URI and is sent to the LLM as a
+ * separate request — deliberate, so local models don't blow their context on
+ * a large document. Do not batch pages into one request.
+ */
+export async function openPdfDocument(source: File | Uint8Array): Promise<PdfDocHandle> {
   const data = source instanceof Uint8Array ? source : new Uint8Array(await source.arrayBuffer());
 
   // verbosity replaces what used to be done by swapping out console.warn and
@@ -58,13 +80,23 @@ export async function renderPdfPages(source: File | Uint8Array): Promise<string[
     verbosity: pdfjsLib.VerbosityLevel.ERRORS,
   }).promise;
 
-  try {
-    const pages: string[] = [];
-    for (let i = 1; i <= pdf.numPages; i++) {
-      pages.push(await renderPageToDataUri(pdf, i));
-    }
-    return pages;
-  } finally {
-    await pdf.destroy();
-  }
+  let destroyed = false;
+  const numPages = pdf.numPages;
+
+  return {
+    numPages,
+    renderPage: async (index0: number): Promise<string> => {
+      // pdfjs lets render() calls race on a destroyed doc and fail with
+      // opaque worker errors; fail plainly here instead.
+      if (destroyed) {
+        throw new Error('PDF document has already been destroyed');
+      }
+      return renderPageToDataUri(pdf, pdfPageNumber(index0, numPages));
+    },
+    destroy: async (): Promise<void> => {
+      if (destroyed) return;
+      destroyed = true;
+      await pdf.destroy();
+    },
+  };
 }

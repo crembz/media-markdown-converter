@@ -6,8 +6,13 @@ import type { BatchFile } from '../types';
 
 interface ImageUploaderProps {
   onImageSelect: (dataUri: string, filename: string) => void;
-  onPdfSelect: (pages: string[], filename: string) => void;
-  onAudioSelect: (dataUri: string, filename: string) => void;
+  /**
+   * A single-file PDF is handed up unparsed — App opens a lazy page source
+   * (pages render on demand). Awaited so the "Rendering PDF pages..." flag
+   * below still covers the openPdfDocument step.
+   */
+  onPdfSelect: (pdfFile: File) => Promise<void>;
+  onAudioSelect: (dataUri: string, filename: string, filePath: string) => void;
   onFilesSelected: (files: BatchFile[]) => void;
   onLoadingState: (loading: boolean) => void;
   onError?: (message: string) => void;
@@ -65,13 +70,23 @@ export default function ImageUploader({ onImageSelect, onPdfSelect, onAudioSelec
         const file = acceptedFiles[0];
         try {
           if (file.type === 'application/pdf') {
+            // No rendering here any more: the File goes straight up to App,
+            // which opens a lazy handle and rasterizes only the pages actually
+            // looked at. Awaiting keeps the loading flag (and its label) on
+            // for the parse, and routes open failures into the error states.
             setIsLoading(true);
             onLoadingState(true);
-            const pages = await (await import('../utils/pdf')).renderPdfPages(file);
-            onPdfSelect(pages, file.name);
+            await onPdfSelect(file);
           } else if (isAudioFile(file.name)) {
             const dataUri = await readFileAsDataUri(file);
-            onAudioSelect(dataUri, file.name);
+            // The data URI is only for the <audio> preview; conversion reads
+            // from disk via filePath (same bridge as the batch branch) so the
+            // whole base64 body never crosses IPC for ffmpeg splitting. ''
+            // for path-less drops keeps the base64 fallback alive.
+            const filePath = typeof window.electronAPI !== 'undefined'
+              ? window.electronAPI.getPathForFile(file)
+              : '';
+            onAudioSelect(dataUri, file.name, filePath);
           } else {
             const dataUri = await readFileAsDataUri(file);
             const processed = await processUploadedImage(file, dataUri);
