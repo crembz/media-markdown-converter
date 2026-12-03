@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PAGE_SEPARATOR, stripExtension, timestampedMarkdownName } from './markdown';
+import { PAGE_SEPARATOR, interruptedNotice, stripExtension, timestampedMarkdownName } from './markdown';
 
 describe('stripExtension', () => {
   it('drops the final extension', () => {
@@ -36,5 +36,20 @@ describe('timestampedMarkdownName', () => {
 describe('PAGE_SEPARATOR', () => {
   it('is a markdown thematic break padded by blank lines', () => {
     expect(PAGE_SEPARATOR).toBe('\n\n---\n\n');
+  });
+});
+
+describe('interruptedNotice', () => {
+  it('is a newline-prefixed markdown comment line', () => {
+    const notice = interruptedNotice();
+    expect(notice.startsWith('\n\n')).toBe(true);
+    expect(notice.trim()).toMatch(/^<!-- .* -->$/);
+  });
+
+  it('appending it to partial text yields text ending in the marker', () => {
+    const partial = 'Some streamed text';
+    const final = partial + interruptedNotice();
+    expect(final.endsWith(interruptedNotice())).toBe(true);
+    expect(final).toBe('Some streamed text\n\n<!-- conversion interrupted — partial output -->');
   });
 });

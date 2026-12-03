@@ -14,6 +14,14 @@ export function stripExtension(filename: string): string {
   return filename.slice(0, dotIndex);
 }
 
+/**
+ * Marker appended to output written when a conversion was aborted mid-file,
+ * so a partial transcript isn't mistaken for a complete one.
+ */
+export function interruptedNotice(): string {
+  return '\n\n<!-- conversion interrupted — partial output -->';
+}
+
 /** `notes.md` -> `notes_2026-08-13T09-41-07.md`, for the "rename" conflict strategy. */
 export function timestampedMarkdownName(baseName: string, now = new Date()): string {
   const timestamp = now.toISOString().replace(/[:.]/g, '-').slice(0, 19);
