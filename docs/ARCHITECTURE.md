@@ -48,7 +48,7 @@ Image/PDF Input
 ┌──────────────┐
 │  ImageUploader │  (drag-drop or file picker)
 └──────┬───────┘
-       │ readFileAsBase64 / readFileBytes + renderPdfPages()
+       │ readFileAsBase64 / readFileBytes + openPdfDocument() (lazy per-page)
        ▼
 ┌──────────────┐
 │  ImagePreview  │  (multi-page navigation, zoom)
@@ -132,7 +132,7 @@ Caveat: with no saved `config.json` **and** no complete main `VITE_LLM_*` block,
 | `save-config` | `Config` | `void` | Write config.json to userData, encrypting the same four key fields |
 | `read-file-as-base64` | `path` | `string` | File contents as a complete `data:<mime>;base64,…` URI |
 | `read-file-bytes` | `path` | `Uint8Array` | Raw bytes — cheaper for PDFs/audio than base64 |
-| `write-file` | `path, content` | `void` | Write text to file |
+| `write-file` | `path, content, opts?` | `void` | Write text to file; `opts.exclusive` writes with `wx` (O_EXCL) so an existing target fails with EEXIST instead of being overwritten |
 | `window-minimize` | none | `void` | Minimize window |
 | `window-maximize` | none | `void` | Toggle maximize/unmaximize |
 | `window-close` | none | `void` | Close window |
