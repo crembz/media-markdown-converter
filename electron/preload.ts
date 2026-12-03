@@ -1,19 +1,9 @@
-import * as electron from 'electron';
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { AppConfig, ElectronAPI } from '../src/types';
 
 // Both shapes are declared once in src/types.ts; re-exported here so anything
 // importing them from the preload entry point still resolves.
 export type { AppConfig as Config, ElectronAPI };
-
-// getPathForFile arrived in Electron 29 and is the only way to get a dropped
-// file's path from Electron 32 onward, where the non-standard File.path was
-// removed. This project is still on 28, so neither API is available on both
-// sides of the upgrade — probe for webUtils and fall back. Drop the fallback
-// (and this cast) once the minimum is Electron 29.
-const webUtils = (electron as unknown as {
-  webUtils?: { getPathForFile(file: File): string };
-}).webUtils;
 
 const electronAPI: ElectronAPI = {
   platform: process.platform,
@@ -27,9 +17,7 @@ const electronAPI: ElectronAPI = {
   },
 
   getPathForFile: (file: File): string => {
-    if (webUtils) return webUtils.getPathForFile(file);
-    // Electron 28 and earlier: the renderer-only File.path extension.
-    return (file as File & { path?: string }).path ?? '';
+    return webUtils.getPathForFile(file);
   },
 
   readFileAsBase64: async (filePath: string): Promise<string> => {
@@ -97,4 +85,4 @@ const electronAPI: ElectronAPI = {
 
 contextBridge.exposeInMainWorld('electronAPI', electronAPI);
 
-// Global type declared in src/App.tsx to avoid duplicate declaration
+// Global type declared in src/electron.d.ts to avoid duplicate declaration

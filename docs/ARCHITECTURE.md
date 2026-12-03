@@ -149,7 +149,7 @@ All renderer-supplied paths pass `assertSafePath` (absolute, traversal-free) and
 ### Preload-only (no IPC round trip)
 
 - `platform` — `process.platform`, drives custom title-bar rendering (see "Window Chrome").
-- `getPathForFile(file)` — absolute path of a dropped File (`webUtils.getPathForFile` with a `File.path` fallback on Electron 28).
+- `getPathForFile(file)` — absolute path of a dropped File (`webUtils.getPathForFile`; the pre-Electron-32 `File.path` fallback was dropped when the app moved to Electron 45).
 
 ### Main → Renderer (send)
 

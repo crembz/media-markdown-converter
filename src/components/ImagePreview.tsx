@@ -79,7 +79,7 @@ function ImagePreview({ image, onReplace, totalPages, currentPage, onPageChange 
   }, [onPageChange, currentPage]);
 
   const handleNextPage = useCallback(() => {
-    if (onPageChange && currentPage && totalPages && currentPage < totalPages - 1) {
+    if (onPageChange && currentPage !== undefined && totalPages && currentPage < totalPages - 1) {
       onPageChange(currentPage + 1);
     }
   }, [onPageChange, currentPage, totalPages]);
