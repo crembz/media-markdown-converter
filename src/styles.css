@@ -6,6 +6,19 @@
   padding: 0;
 }
 
+/* Catppuccin Mocha palette (see the dark-theme skill). Older blocks below
+   hardcode these same values; new styles should use the custom properties. */
+:root {
+  --bg: #1e1e2e;
+  --surface: #313244;
+  --border: #45475a;
+  --text: #cdd6f4;
+  --text-muted: #a6adc8;
+  --accent: #89b4fa;
+  --error: #f38ba8;
+  --success: #a6e3a1;
+}
+
 body {
   background-color: #1a1a2e;
   color: #e0e0e0;
@@ -929,12 +942,33 @@ input[type='file'] {
     width: 420px;
     max-width: 90vw;
     box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+    /* The two-section form is much taller than the old flat one; without a
+       cap the centered panel overflowed the viewport and clipped its top on
+       short windows. Scroll inside the panel instead. */
+    max-height: 90vh;
+    overflow-y: auto;
   }
 
   .config-panel h2 {
     margin: 0 0 24px;
     font-size: 1.25rem;
     color: #cdd6f4;
+  }
+
+  /* Section scaffolding for the Documents (vision) / Audio (transcription)
+     split. Vertical rhythm stays with .form-group; the section only adds the
+     title divider and the gap between sections. */
+  .config-section {
+    margin-bottom: 1.5rem;
+  }
+
+  .config-section__title {
+    font-size: 1.1rem;
+    font-weight: 600;
+    color: var(--text);
+    padding-bottom: 0.5rem;
+    margin-bottom: 1rem;
+    border-bottom: 1px solid var(--border);
   }
 
   .form-group {

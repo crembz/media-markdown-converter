@@ -2,5 +2,8 @@
   "provider": "openai",
   "model": "gpt-4o",
   "apiKey": "sk-your-key-here",
-  "baseUrl": "https://api.openai.com"
+  "baseUrl": "https://api.openai.com",
+  "audioProvider": "openai-compatible",
+  "audioModel": "whisper-1",
+  "audioBaseUrl": "http://localhost:1234/v1"
 }

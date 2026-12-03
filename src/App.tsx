@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppConfig, loadConfig, saveConfig } from './services/config';
+import { resolveAudioSettings, resolveVisionSettings } from './services/providerDefaults';
 import { convertImageToMarkdown, convertAudioToMarkdown, mergeUsage, UsageInfo } from './services/llm';
 import { renderPdfPages } from './utils/pdf';
 import { getFileKind, getAudioMimeType, type FileKind } from './utils/fileKind';
@@ -440,15 +441,17 @@ export default function App() {
     [batchFiles],
   );
 
-  // Which model is/will be used for whatever's currently loaded — audio
-  // files use the separate audioModel (falling back to model, matching
-  // convertAudioToMarkdown's own fallback), everything else uses model.
+  // Which model is/will be used for whatever's currently loaded. With the
+  // audio-provider split this has to come from the same resolvers the
+  // conversion itself uses — audio may run on a different provider whose
+  // model does not fall back to the vision one — so "what's shown" always
+  // matches "what will actually run".
   const currentFileKind = hasBatchFiles
     ? batchFiles[currentFileIndex]?.fileType ?? null
     : currentFilename ? getFileKind(currentFilename) : null;
   const isAudio = currentFileKind === 'audio';
   const activeModel = config
-    ? (isAudio ? (config.audioModel || config.model) : config.model)
+    ? (isAudio ? resolveAudioSettings(config).model : resolveVisionSettings(config).model)
     : null;
 
   // The panel stays up after a successful run so the result can be read and

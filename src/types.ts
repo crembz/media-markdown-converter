@@ -7,8 +7,18 @@
 // erases completely — nothing from src/ is pulled into those builds at
 // runtime.
 
+export type LLMProvider =
+  | 'openai'
+  | 'anthropic'
+  | 'openai-compatible'
+  | 'lmstudio'
+  | 'gemini'
+  | 'ollama'
+  | 'mistral'
+  | 'openrouter';
+
 export interface AppConfig {
-  provider: 'openai' | 'anthropic' | 'openai-compatible' | 'lmstudio' | 'gemini' | 'ollama' | 'mistral' | 'openrouter';
+  provider: LLMProvider;
   model: string;
   audioModel?: string;
   apiKey: string;
@@ -21,6 +31,26 @@ export interface AppConfig {
   modelsByProvider?: Record<string, string>;
   audioModelsByProvider?: Record<string, string>;
   outputFolder?: string;
+
+  // Audio-side overrides. Every field is optional so config.json files saved
+  // before audio could use a different provider than vision remain valid with
+  // zero migration: when audioProvider is absent, audio inherits the vision
+  // settings wholesale (today's behavior). The fallback rules live in
+  // resolveAudioSettings (src/services/providerDefaults.ts) — the single
+  // place they are defined, so the renderer, the CLI, and the main process
+  // can never disagree about them.
+  /** When absent, audio inherits `provider`. */
+  audioProvider?: LLMProvider;
+  /** Blank/absent → inherits `apiKey`. */
+  audioApiKey?: string;
+  /** Blank/absent → inherits `baseUrl`. */
+  audioBaseUrl?: string;
+  /** Absent → inherits `useApiKey`. */
+  audioUseApiKey?: boolean;
+  /** Per-audio-provider API key recall map (mirrors `apiKeys`). */
+  audioApiKeys?: Record<string, string>;
+  /** Per-audio-provider base URL recall map (mirrors `baseUrls`). */
+  audioBaseUrls?: Record<string, string>;
 }
 
 export type MediaFileType = 'image' | 'pdf' | 'audio';

@@ -1,11 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AppConfig } from '../types';
+import { getDefaultConfig } from './providerDefaults';
 import {
+  buildTranscriptionUrl,
   chunkTextDelta,
+  convertAudioToMarkdown,
   formatMistralTranscript,
   formatTimestamp,
   getInputAudioFormat,
   mergeUsage,
   paragraphFormatFlatTranscript,
+  type UsageInfo,
 } from './llm';
 
 describe('mergeUsage', () => {
@@ -156,5 +161,164 @@ describe('formatMistralTranscript', () => {
       ],
     });
     expect(out).toBe('**Speaker 1 · 00:00:01**\n\nReal content.');
+  });
+});
+
+describe('buildTranscriptionUrl', () => {
+  it('appends the endpoint directly to a base URL that already carries /v1', () => {
+    expect(buildTranscriptionUrl('http://localhost:1234/v1')).toBe('http://localhost:1234/v1/audio/transcriptions');
+  });
+
+  it('inserts /v1 for a host that does not', () => {
+    expect(buildTranscriptionUrl('http://localhost:1234')).toBe('http://localhost:1234/v1/audio/transcriptions');
+  });
+
+  it('ignores trailing slashes rather than emitting //audio', () => {
+    expect(buildTranscriptionUrl('http://localhost:1234/v1/')).toBe('http://localhost:1234/v1/audio/transcriptions');
+    expect(buildTranscriptionUrl('http://localhost:1234/')).toBe('http://localhost:1234/v1/audio/transcriptions');
+    expect(buildTranscriptionUrl('http://localhost:1234///')).toBe('http://localhost:1234/v1/audio/transcriptions');
+  });
+});
+
+// The audio-provider path, end to end through convertAudioToMarkdown rather
+// than the private helper, so the resolver routing and the credentials
+// inheritance are covered along with the request itself.
+describe('convertAudioToMarkdown (openai-compatible)', () => {
+  interface FetchCall {
+    url: string;
+    init: RequestInit;
+  }
+
+  /** Base64 of "sample audio bytes" — audioFormData decodes it with atob. */
+  const AUDIO_BASE64 = btoa('sample audio bytes');
+
+  function configWith(overrides: Partial<AppConfig>): AppConfig {
+    return {
+      ...getDefaultConfig('openai-compatible'),
+      apiKey: 'vision-key',
+      model: 'vision-chat-model',
+      audioProvider: 'openai-compatible',
+      audioModel: 'ggml-large-v3',
+      audioBaseUrl: 'http://127.0.0.1:9999/v1',
+      ...overrides,
+    };
+  }
+
+  function stubTranscriptionFetch(body: unknown): FetchCall[] {
+    const calls: FetchCall[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
+      calls.push({ url: String(input), init: init ?? {} });
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }));
+    return calls;
+  }
+
+  const transcribe = (
+    config: AppConfig,
+    onChunk: (text: string) => void = () => {},
+    onUsage?: (usage: UsageInfo) => void,
+  ) => convertAudioToMarkdown(config, AUDIO_BASE64, 'audio/mpeg', onChunk, new AbortController().signal, onUsage);
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('posts to the transcription endpoint for a base URL ending in /v1', async () => {
+    const calls = stubTranscriptionFetch({ text: 'Hello.' });
+    await transcribe(configWith({ audioBaseUrl: 'http://127.0.0.1:9999/v1' }));
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe('http://127.0.0.1:9999/v1/audio/transcriptions');
+  });
+
+  it('adds /v1 itself for a bare host base URL', async () => {
+    const calls = stubTranscriptionFetch({ text: 'Hello.' });
+    await transcribe(configWith({ audioBaseUrl: 'http://127.0.0.1:9999' }));
+
+    expect(calls[0].url).toBe('http://127.0.0.1:9999/v1/audio/transcriptions');
+  });
+
+  it('sends the audio as a multipart upload naming the resolved audio model', async () => {
+    const calls = stubTranscriptionFetch({ text: 'Hello.' });
+    await transcribe(configWith({ audioModel: 'ggml-large-v3' }));
+
+    const form = calls[0].init.body as FormData;
+    expect(form).toBeInstanceOf(FormData);
+    expect(form.get('model')).toBe('ggml-large-v3');
+    const file = form.get('file');
+    expect(file).toBeInstanceOf(Blob);
+    // audioFormData names the part after the MIME subtype, so an audio/mpeg
+    // upload is "audio.mpeg" — the Blob's type carries the real media type
+    // and servers that sniff extensions still decode mp3 from a .mpeg name.
+    expect((file as File).name).toBe('audio.mpeg');
+  });
+
+  it('returns and streams one paragraph-formatted transcript', async () => {
+    const calls = stubTranscriptionFetch({ text: 'One. Two. Three. Four. Five. Six.' });
+    const onChunk = vi.fn();
+    const result = await transcribe(configWith({}), onChunk);
+
+    expect(result).toBe('One. Two. Three. Four.\n\nFive. Six.');
+    expect(onChunk).toHaveBeenCalledTimes(1);
+    expect(onChunk).toHaveBeenCalledWith(result);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('accepts a bare { text } response with no usage and never reports usage', async () => {
+    stubTranscriptionFetch({ text: 'Done.' });
+    const onUsage = vi.fn();
+
+    await expect(transcribe(configWith({}), undefined, onUsage)).resolves.toBe('Done.');
+    expect(onUsage).not.toHaveBeenCalled();
+  });
+
+  it('reports usage when the server happens to include it', async () => {
+    stubTranscriptionFetch({ text: 'Done.', usage: { input_tokens: 7, output_tokens: 3, total_tokens: 10 } });
+    const onUsage = vi.fn();
+
+    await transcribe(configWith({}), undefined, onUsage);
+    expect(onUsage).toHaveBeenCalledWith({ inputTokens: 7, outputTokens: 3, totalTokens: 10 });
+  });
+
+  it('authorizes with the audio API key when one is set', async () => {
+    const calls = stubTranscriptionFetch({ text: 'Done.' });
+    await transcribe(configWith({ audioApiKey: 'audio-key' }));
+
+    const headers = new Headers(calls[0].init.headers);
+    expect(headers.get('authorization')).toBe('Bearer audio-key');
+  });
+
+  it('falls back to the vision API key when the audio key is blank', async () => {
+    const calls = stubTranscriptionFetch({ text: 'Done.' });
+    await transcribe(configWith({ audioApiKey: '', apiKey: 'vision-key' }));
+
+    const headers = new Headers(calls[0].init.headers);
+    expect(headers.get('authorization')).toBe('Bearer vision-key');
+  });
+
+  it('sends no Authorization header for a keyless local server', async () => {
+    const calls = stubTranscriptionFetch({ text: 'Done.' });
+    await transcribe(configWith({ audioUseApiKey: false, audioApiKey: '', apiKey: '' }));
+
+    const headers = new Headers(calls[0].init.headers);
+    expect(headers.get('authorization')).toBeNull();
+  });
+
+  it('routes audio to its own provider while vision stays elsewhere', async () => {
+    // The whole point of the split: Anthropic has no audio at all, so audio
+    // must be resolved from the audio fields, never from config.provider.
+    stubTranscriptionFetch({ text: 'Done.' });
+
+    await expect(
+      transcribe(configWith({
+        provider: 'anthropic',
+        model: 'claude-opus-5',
+        apiKey: 'sk-ant-vision',
+        baseUrl: 'https://api.anthropic.com',
+      })),
+    ).resolves.toBe('Done.');
   });
 });

@@ -1,12 +1,19 @@
-import type { AppConfig } from '../types';
+import type { AppConfig, LLMProvider } from '../types';
 
 // Per-provider defaults, shared by the Electron app and the CLI. This lives in
 // its own module rather than in services/config.ts because that file uses
 // `import.meta.env`, which doesn't compile under the CLI's CommonJS target —
 // the CLI previously carried a hand-maintained copy of this table instead.
 
-export const AUDIO_CAPABLE_PROVIDERS: AppConfig['provider'][] = [
+// Providers that expose an audio-transcription path. openai-compatible is
+// here because any OpenAI-style server can serve /audio/transcriptions (LM
+// Studio, llama.cpp server, etc.); the user points audioBaseUrl at it. lmstudio
+// and ollama stay out — their own client paths don't call the audio endpoint,
+// so configure them as openai-compatible for audio instead. anthropic has no
+// transcription API at all.
+export const AUDIO_CAPABLE_PROVIDERS: LLMProvider[] = [
   'openai',
+  'openai-compatible',
   'gemini',
   'mistral',
   'openrouter',
@@ -93,4 +100,63 @@ export function getDefaultConfig(provider: string): AppConfig {
     };
   }
   return { ...defaults, apiKey: '', outputFolder: '' };
+}
+
+/**
+ * The concrete provider settings one pipeline (vision or audio) should use.
+ * Everything a caller needs to pick a client, a model, and credentials —
+ * already inherited, so no call site re-implements the fallback rules.
+ */
+export interface ResolvedProvider {
+  provider: LLMProvider;
+  model: string;
+  apiKey: string;
+  baseUrl: string;
+  useApiKey: boolean;
+}
+
+/**
+ * Vision/document settings are a straight passthrough — the audio overrides on
+ * AppConfig never touch them. Exists so callers go through the same "resolve"
+ * vocabulary as the audio side instead of hand-picking fields.
+ */
+export function resolveVisionSettings(config: AppConfig): ResolvedProvider {
+  return {
+    provider: config.provider,
+    model: config.model,
+    apiKey: config.apiKey,
+    baseUrl: config.baseUrl,
+    useApiKey: config.useApiKey,
+  };
+}
+
+/**
+ * The single home of the audio-vs-vision inheritance rules. Before the audio
+ * provider could differ from the vision one, callers used config.audioModel ||
+ * config.model and nothing else; these helpers keep llm.ts, ConfigPanel,
+ * App.tsx, and the CLI from each re-deriving (and drifting on) that logic.
+ */
+export function resolveAudioSettings(config: AppConfig): ResolvedProvider {
+  const provider = config.audioProvider ?? config.provider;
+
+  // Model fallback depends on whether audio is on its own server:
+  // - audioProvider set: the vision model id almost certainly does not exist
+  //   there, so an unset audioModel resolves to '' — never to config.model.
+  // - audioProvider unset: audio runs on the same provider as vision, so
+  //   fall back to config.model (pre-split behavior).
+  const model = config.audioProvider !== undefined
+    ? config.audioModel ?? ''
+    : config.audioModel || config.model;
+
+  // Empty string means "inherit" for credentials: ConfigPanel omits blank
+  // audio fields when saving, so an explicitly-empty audio key/URL never
+  // reaches disk and `||` can't be confused with a deliberate override.
+  const apiKey = config.audioApiKey || config.apiKey;
+  const baseUrl = config.audioBaseUrl || config.baseUrl;
+
+  // `??`, not `||`: a user on a keyless audio server (LM Studio) must be able
+  // to set audioUseApiKey: false while the vision provider still requires one.
+  const useApiKey = config.audioUseApiKey ?? config.useApiKey;
+
+  return { provider, model, apiKey, baseUrl, useApiKey };
 }

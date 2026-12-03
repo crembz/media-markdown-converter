@@ -2,7 +2,13 @@ import OpenAI from 'openai';
 import Anthropic from '@anthropic-ai/sdk';
 import { AppConfig } from '../types';
 import { OCR_SYSTEM_PROMPT, AUDIO_TRANSCRIPTION_SYSTEM_PROMPT } from '../utils/prompt';
-import { supportsAudio } from './providerDefaults';
+import { isUnlimitedOcrModel, parseGroundedOcr } from '../utils/unlimited-ocr';
+import {
+  ResolvedProvider,
+  resolveAudioSettings,
+  resolveVisionSettings,
+  supportsAudio,
+} from './providerDefaults';
 
 // Best-effort token/cost accounting, reported via the optional onUsage
 // callback alongside onChunk. Only populated for providers/paths whose
@@ -91,12 +97,22 @@ async function fetchOrThrow(url: string, init: RequestInit, label: string): Prom
 async function streamOpenAIChat(
   client: OpenAI,
   model: string,
-  systemPrompt: string,
+  systemPrompt: string | null,
   content: OpenAI.Chat.Completions.ChatCompletionContentPart[],
   onChunk: (text: string) => void,
   signal: AbortSignal,
   onUsage?: (usage: UsageInfo) => void,
 ): Promise<string> {
+  // A null system prompt omits the system message entirely rather than
+  // sending an empty one: the unlimited-ocr model is trained on a bare task
+  // prompt and collapses when given a system message (see
+  // src/utils/unlimited-ocr.ts).
+  const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [];
+  if (systemPrompt !== null) {
+    messages.push({ role: 'system', content: systemPrompt });
+  }
+  messages.push({ role: 'user', content });
+
   const stream = await client.chat.completions.create(
     {
       model,
@@ -104,10 +120,7 @@ async function streamOpenAIChat(
       // The final SSE chunk (empty choices[]) carries usage totals only
       // when this is explicitly requested.
       stream_options: { include_usage: true },
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content },
-      ],
+      messages,
     },
     { signal },
   );
@@ -205,31 +218,33 @@ async function convertWithAnthropic(
   return fullText;
 }
 
-// Shared by the image and audio paths. Plain 'openai' deliberately never gets
-// baseURL overridden: config.baseUrl for openai defaults to
-// "https://api.openai.com" (no /v1), which is a display value only —
-// overriding with it breaks every request, since the SDK's own default
+// Shared by the image and audio paths. Takes an already-resolved provider
+// rather than AppConfig: audio may live on a different server than vision, and
+// only these three fields decide how the client is built. Plain 'openai'
+// deliberately never gets baseURL overridden: config.baseUrl for openai
+// defaults to "https://api.openai.com" (no /v1), which is a display value only
+// — overriding with it breaks every request, since the SDK's own default
 // ("https://api.openai.com/v1") is what's actually correct.
-function createOpenAIClient(config: AppConfig): OpenAI {
+function createOpenAIClient(resolved: ResolvedProvider): OpenAI {
   const opts: ConstructorParameters<typeof OpenAI>[0] = {
-    apiKey: config.apiKey || 'not-needed',
+    apiKey: resolved.apiKey || 'not-needed',
     dangerouslyAllowBrowser: true,
   };
 
   const usesCustomBaseUrl =
-    config.provider === 'openai-compatible' ||
-    config.provider === 'lmstudio' ||
-    config.provider === 'ollama' ||
-    config.provider === 'mistral' ||
-    config.provider === 'openrouter';
+    resolved.provider === 'openai-compatible' ||
+    resolved.provider === 'lmstudio' ||
+    resolved.provider === 'ollama' ||
+    resolved.provider === 'mistral' ||
+    resolved.provider === 'openrouter';
 
-  if (usesCustomBaseUrl && config.baseUrl) {
-    opts.baseURL = config.provider === 'ollama' && !config.baseUrl.endsWith('/v1')
-      ? `${config.baseUrl.replace(/\/+$/, '')}/v1`
-      : config.baseUrl;
+  if (usesCustomBaseUrl && resolved.baseUrl) {
+    opts.baseURL = resolved.provider === 'ollama' && !resolved.baseUrl.endsWith('/v1')
+      ? `${resolved.baseUrl.replace(/\/+$/, '')}/v1`
+      : resolved.baseUrl;
   }
 
-  if (config.provider === 'openrouter') {
+  if (resolved.provider === 'openrouter') {
     opts.defaultHeaders = { 'X-Title': 'Media Markdown Converter' };
   }
 
@@ -243,11 +258,13 @@ export async function convertImageToMarkdown(
   signal: AbortSignal,
   onUsage?: (usage: UsageInfo) => void,
 ): Promise<string> {
-  if (config.useApiKey && !config.apiKey) {
+  const resolved = resolveVisionSettings(config);
+
+  if (resolved.useApiKey && !resolved.apiKey) {
     throw new Error('API key is not configured. Please set your LLM API key in the config panel.');
   }
 
-  if (!config.model) {
+  if (!resolved.model) {
     throw new Error('Model is not configured. Please select a model in the config panel.');
   }
 
@@ -257,51 +274,72 @@ export async function convertImageToMarkdown(
 
   signal.throwIfAborted();
 
-  if (config.provider === 'anthropic') {
+  if (resolved.provider === 'anthropic') {
     const client = new Anthropic({
-      apiKey: config.apiKey,
+      apiKey: resolved.apiKey,
       dangerouslyAllowBrowser: true,
     });
 
-    return convertWithAnthropic(client, config.model, imageBase64, onChunk, signal, onUsage);
+    return convertWithAnthropic(client, resolved.model, imageBase64, onChunk, signal, onUsage);
   }
 
-  if (config.provider === 'gemini') {
-    if (!config.apiKey) {
+  if (resolved.provider === 'gemini') {
+    if (!resolved.apiKey) {
       throw new Error('Gemini API key is not configured. Please set your LLM API key in the config panel.');
     }
-    return streamGemini(
-      config.apiKey,
-      config.model,
-      [
-        // The OCR instructions used to be omitted entirely on this path —
-        // every other provider sends them, so Gemini was transcribing with no
-        // formatting or output rules at all.
-        { text: OCR_SYSTEM_PROMPT },
-        { inline_data: { mime_type: extractMediaType(imageBase64), data: extractBase64(imageBase64) } },
-      ],
+    const unlimited = isUnlimitedOcrModel(resolved.model);
+    const text = await streamGemini(
+      resolved.apiKey,
+      resolved.model,
+      unlimited
+        ? [
+            // No system prompt: unlimited-ocr is trained on the bare task
+            // prompt and collapses when given instructions (see
+            // src/utils/unlimited-ocr.ts).
+            { text: 'OCR:' },
+            { inline_data: { mime_type: extractMediaType(imageBase64), data: extractBase64(imageBase64) } },
+          ]
+        : [
+            // The OCR instructions used to be omitted entirely on this path —
+            // every other provider sends them, so Gemini was transcribing with no
+            // formatting or output rules at all.
+            { text: OCR_SYSTEM_PROMPT },
+            { inline_data: { mime_type: extractMediaType(imageBase64), data: extractBase64(imageBase64) } },
+          ],
       onChunk,
       signal,
       onUsage,
     );
+    return unlimited ? parseGroundedOcr(text) : text;
   }
 
-  if (config.provider === 'mistral' && config.model.toLowerCase().includes('ocr')) {
-    if (!config.apiKey) {
+  if (resolved.provider === 'mistral' && resolved.model.toLowerCase().includes('ocr')) {
+    if (!resolved.apiKey) {
       throw new Error('Mistral API key is not configured. Please set your LLM API key in the config panel.');
     }
-    return convertWithMistralOcr(config.apiKey, config.baseUrl || 'https://api.mistral.ai/v1', config.model, imageBase64, onChunk, signal);
+    return convertWithMistralOcr(resolved.apiKey, resolved.baseUrl || 'https://api.mistral.ai/v1', resolved.model, imageBase64, onChunk, signal);
   }
 
-  return streamOpenAIChat(
-    createOpenAIClient(config),
-    config.model,
-    OCR_SYSTEM_PROMPT,
-    [{ type: 'image_url', image_url: { url: imageBase64 } }],
+  // unlimited-ocr is a narrow OCR model trained on the bare "OCR:" task
+  // prompt with no system message — the generic OCR system prompt makes it
+  // collapse — and its grounded response has to be converted back to plain
+  // text (see src/utils/unlimited-ocr.ts).
+  const unlimited = isUnlimitedOcrModel(resolved.model);
+  const text = await streamOpenAIChat(
+    createOpenAIClient(resolved),
+    resolved.model,
+    unlimited ? null : OCR_SYSTEM_PROMPT,
+    unlimited
+      ? [
+          { type: 'image_url', image_url: { url: imageBase64 } },
+          { type: 'text', text: 'OCR:' },
+        ]
+      : [{ type: 'image_url', image_url: { url: imageBase64 } }],
     onChunk,
     signal,
     onUsage,
   );
+  return unlimited ? parseGroundedOcr(text) : text;
 }
 
 function geminiUsage(usageMetadata: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number } | undefined): UsageInfo | undefined {
@@ -744,6 +782,76 @@ async function convertAudioWithOpenAITranscription(
   return fullText;
 }
 
+// Transcription endpoint for an arbitrary OpenAI-compatible base URL, using
+// the same "/v1 already present?" logic as fetchOpenAICompatibleModelsRaw's
+// modelsPath — those two have to agree, or the model dropdown and the actual
+// transcription request would be pointed at different servers.
+export function buildTranscriptionUrl(baseUrl: string): string {
+  const trimmed = baseUrl.replace(/\/+$/, '');
+  return `${trimmed}${trimmed.endsWith('/v1') ? '/audio/transcriptions' : '/v1/audio/transcriptions'}`;
+}
+
+// Generic OpenAI-compatible servers (vLLM, whisper.cpp, faster-whisper,
+// llama.cpp's server, ...) serve audio through the dedicated
+// /audio/transcriptions endpoint and nothing else. This goes straight there
+// instead of trying chat completions first the way the openai/openrouter paths
+// do: those rely on recognizing a rejection string to fall back, and generic
+// servers word that rejection every which way ("not a chat model", "unknown
+// task", "404 Not Found", an HTML error page), so the heuristic would just
+// misfire. Multipart upload, exactly like OpenAI's own endpoint, so anything
+// that speaks that API works with no per-server adapters.
+async function convertAudioWithOpenAICompatible(
+  resolved: ResolvedProvider,
+  audioBase64: string,
+  mimeType: string,
+  onChunk: (text: string) => void,
+  signal: AbortSignal,
+  onUsage?: (usage: UsageInfo) => void,
+): Promise<string> {
+  const url = buildTranscriptionUrl(resolved.baseUrl);
+
+  const form = audioFormData(audioBase64, mimeType, resolved.model);
+
+  // A keyless local server (the usual case for whisper.cpp / vLLM) has no key
+  // to send; an empty "Bearer " header is rejected by some gateways, so omit
+  // it outright, same as the models listing does.
+  const headers: Record<string, string> = {};
+  if (resolved.apiKey) {
+    headers.Authorization = `Bearer ${resolved.apiKey}`;
+  }
+
+  const res = await fetchOrThrow(url, {
+    method: 'POST',
+    headers,
+    body: form,
+    signal,
+  }, 'OpenAI-compatible transcription API');
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error(`OpenAI-compatible transcription API error (${res.status}): ${text.slice(0, 500)}`);
+  }
+
+  const data = await res.json();
+  // Same unbroken wall of text as the other dedicated transcription
+  // endpoints — no paragraph structure to preserve, so format client-side.
+  const fullText = paragraphFormatFlatTranscript(data?.text || '');
+
+  // Most servers return bare { text } and no usage at all; be lenient about
+  // it rather than reporting fabricated totals.
+  const rawUsage = data?.usage;
+  if (rawUsage?.input_tokens !== undefined || rawUsage?.output_tokens !== undefined) {
+    onUsage?.({
+      inputTokens: rawUsage.input_tokens,
+      outputTokens: rawUsage.output_tokens,
+      totalTokens: rawUsage.total_tokens,
+    });
+  }
+
+  onChunk(fullText);
+  return fullText;
+}
+
 export async function convertAudioToMarkdown(
   config: AppConfig,
   audioBase64: string,
@@ -756,30 +864,35 @@ export async function convertAudioToMarkdown(
    *  path-based ffmpeg split for long OpenRouter transcriptions. */
   sourcePath?: string,
 ): Promise<string> {
-  if (config.useApiKey && !config.apiKey) {
+  // Audio may be configured against a different provider than vision (e.g. a
+  // local whisper.cpp server behind Claude), so nothing below may read
+  // config.provider/model/apiKey/baseUrl/useApiKey directly — the resolver is
+  // the only place the inheritance rules live.
+  const resolved = resolveAudioSettings(config);
+
+  if (resolved.useApiKey && !resolved.apiKey) {
     throw new Error('API key is not configured. Please set your LLM API key in the config panel.');
   }
 
-  const audioModel = config.audioModel || config.model;
-  if (!audioModel) {
+  if (!resolved.model) {
     throw new Error('Audio model is not configured. Please select an audio model in the config panel.');
   }
 
-  if (!supportsAudio(config.provider)) {
-    throw new Error(`${config.provider} does not support audio transcription. Switch to OpenAI, Gemini, Mistral, or OpenRouter.`);
+  if (!supportsAudio(resolved.provider)) {
+    throw new Error(`${resolved.provider} does not support audio transcription. Switch to OpenAI, Gemini, Mistral, OpenRouter, or an OpenAI-compatible endpoint.`);
   }
 
   signal.throwIfAborted();
 
   const rawBase64 = audioBase64.indexOf(',') !== -1 ? audioBase64.slice(audioBase64.indexOf(',') + 1) : audioBase64;
 
-  if (config.provider === 'gemini') {
-    if (!config.apiKey) {
+  if (resolved.provider === 'gemini') {
+    if (!resolved.apiKey) {
       throw new Error('Gemini API key is not configured. Please set your LLM API key in the config panel.');
     }
     return streamGemini(
-      config.apiKey,
-      audioModel,
+      resolved.apiKey,
+      resolved.model,
       [
         { text: AUDIO_TRANSCRIPTION_SYSTEM_PROMPT },
         { inline_data: { mime_type: mimeType, data: rawBase64 } },
@@ -790,21 +903,27 @@ export async function convertAudioToMarkdown(
     );
   }
 
-  if (config.provider === 'mistral') {
-    if (!config.apiKey) {
+  if (resolved.provider === 'mistral') {
+    if (!resolved.apiKey) {
       throw new Error('Mistral API key is not configured. Please set your LLM API key in the config panel.');
     }
-    return convertAudioWithMistral(config.apiKey, config.baseUrl || 'https://api.mistral.ai/v1', audioModel, rawBase64, mimeType, onChunk, signal);
+    return convertAudioWithMistral(resolved.apiKey, resolved.baseUrl || 'https://api.mistral.ai/v1', resolved.model, rawBase64, mimeType, onChunk, signal);
+  }
+
+  // openai-compatible — dedicated transcription endpoint, no chat attempt
+  // (see convertAudioWithOpenAICompatible for why).
+  if (resolved.provider === 'openai-compatible') {
+    return convertAudioWithOpenAICompatible(resolved, rawBase64, mimeType, onChunk, signal, onUsage);
   }
 
   // openai / openrouter — both use the OpenAI-compatible chat completions API
-  const client = createOpenAIClient(config);
+  const client = createOpenAIClient(resolved);
   const audioFormat = getInputAudioFormat(mimeType);
 
   try {
     return await streamOpenAIChat(
       client,
-      audioModel,
+      resolved.model,
       AUDIO_TRANSCRIPTION_SYSTEM_PROMPT,
       [{
         type: 'input_audio',
@@ -828,11 +947,11 @@ export async function convertAudioToMarkdown(
     const needsTranscriptionEndpoint = /transcription model|audio\/transcriptions endpoint/i.test(message);
     if (!needsTranscriptionEndpoint) throw err;
 
-    if (config.provider === 'openrouter') {
+    if (resolved.provider === 'openrouter') {
       return convertAudioWithOpenRouterTranscription(
-        config.apiKey,
-        config.baseUrl || 'https://openrouter.ai/api/v1',
-        audioModel,
+        resolved.apiKey,
+        resolved.baseUrl || 'https://openrouter.ai/api/v1',
+        resolved.model,
         rawBase64,
         audioFormat,
         onChunk,
@@ -843,7 +962,7 @@ export async function convertAudioToMarkdown(
       );
     }
 
-    return convertAudioWithOpenAITranscription(config.apiKey, audioModel, rawBase64, mimeType, onChunk, signal, onUsage);
+    return convertAudioWithOpenAITranscription(resolved.apiKey, resolved.model, rawBase64, mimeType, onChunk, signal, onUsage);
   }
 }
 
@@ -1039,6 +1158,16 @@ export async function fetchAudioCapableModels(
         .map((m) => m.id as string)
         .filter((id) => pattern.test(id) && !excludePattern?.test(id));
     }
+    // Generic OpenAI-compatible servers (vLLM, whisper.cpp, faster-whisper,
+    // llama.cpp's server) expose a plain OpenAI-shaped /models list with no
+    // modality metadata, and their real model names defeat the name-matching
+    // fallback above — a whisper.cpp server reports the GGUF weights it
+    // loaded, e.g. "ggml-large-v3", which matches none of those patterns yet
+    // is exactly the model the user wants. Any filtering here would hide the
+    // whole point of the provider, so offer the full list (the UI's "Other..."
+    // entry stays for a server that doesn't implement /models at all).
+    case 'openai-compatible':
+      return fetchAvailableModels(provider, apiKey, baseUrl);
     // Every Gemini model returned by fetchAvailableModels already supports
     // generateContent, and Gemini's generative models are multimodal
     // (audio included), so the full list doubles as the audio-capable list.

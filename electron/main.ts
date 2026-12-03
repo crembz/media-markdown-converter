@@ -11,14 +11,19 @@ import { MIME_TYPES, mimeTypeForPath } from '../src/utils/fileKind';
 const isDev = process.env.NODE_ENV === 'development';
 
 // On-disk shape: apiKey (and every value in apiKeys, the per-provider key
-// map) is replaced with its safeStorage-encrypted form (base64) whenever
+// map), plus the audio-override counterparts audioApiKey and audioApiKeys,
+// are replaced with their safeStorage-encrypted form (base64) whenever
 // OS-level encryption is available, so no key sits in userData/config.json
 // as plaintext.
-interface StoredConfig extends Omit<Config, 'apiKey' | 'apiKeys'> {
+interface StoredConfig extends Omit<Config, 'apiKey' | 'apiKeys' | 'audioApiKey' | 'audioApiKeys'> {
   apiKey: string;
   apiKeyEncrypted?: boolean;
   apiKeys?: Record<string, string>;
   apiKeysEncrypted?: boolean;
+  audioApiKey?: string;
+  audioApiKeyEncrypted?: boolean;
+  audioApiKeys?: Record<string, string>;
+  audioApiKeysEncrypted?: boolean;
 }
 
 let mainWindow: BrowserWindow | null = null;
@@ -170,7 +175,31 @@ ipcMain.handle('load-config', async (): Promise<Config | null> => {
       );
     }
 
-    return { ...stored, apiKey, apiKeys };
+    // Audio-override credentials follow the exact same encryption scheme as
+    // the vision ones above; they are separate fields, so they carry their
+    // own flags.
+    let audioApiKey = stored.audioApiKey;
+    if (stored.audioApiKeyEncrypted && stored.audioApiKey) {
+      if (!safeStorage.isEncryptionAvailable()) {
+        throw new Error('Stored audio API key is encrypted, but OS-level decryption is unavailable on this system.');
+      }
+      audioApiKey = safeStorage.decryptString(Buffer.from(stored.audioApiKey, 'base64'));
+    }
+
+    let audioApiKeys = stored.audioApiKeys;
+    if (stored.audioApiKeysEncrypted && stored.audioApiKeys) {
+      if (!safeStorage.isEncryptionAvailable()) {
+        throw new Error('Stored audio API keys are encrypted, but OS-level decryption is unavailable on this system.');
+      }
+      audioApiKeys = Object.fromEntries(
+        Object.entries(stored.audioApiKeys).map(([provider, value]) => [
+          provider,
+          value ? safeStorage.decryptString(Buffer.from(value, 'base64')) : value,
+        ]),
+      );
+    }
+
+    return { ...stored, apiKey, apiKeys, audioApiKey, audioApiKeys };
   } catch (error) {
     if (error instanceof SyntaxError) return null;
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
@@ -195,12 +224,29 @@ ipcMain.handle('save-config', async (_event, config: Config): Promise<void> => {
         )
       : config.apiKeys;
 
+    const audioApiKey = config.audioApiKey && encryptionAvailable
+      ? safeStorage.encryptString(config.audioApiKey).toString('base64')
+      : config.audioApiKey;
+
+    const audioApiKeys = config.audioApiKeys && encryptionAvailable
+      ? Object.fromEntries(
+          Object.entries(config.audioApiKeys).map(([provider, value]) => [
+            provider,
+            value ? safeStorage.encryptString(value).toString('base64') : value,
+          ]),
+        )
+      : config.audioApiKeys;
+
     const toStore: StoredConfig = {
       ...config,
       apiKey,
       apiKeyEncrypted: !!(config.apiKey && encryptionAvailable),
       apiKeys,
       apiKeysEncrypted: !!(config.apiKeys && encryptionAvailable),
+      audioApiKey,
+      audioApiKeyEncrypted: !!(config.audioApiKey && encryptionAvailable),
+      audioApiKeys,
+      audioApiKeysEncrypted: !!(config.audioApiKeys && encryptionAvailable),
     };
 
     await fs.writeFile(configPath, JSON.stringify(toStore, null, 2), 'utf-8');

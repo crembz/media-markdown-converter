@@ -4,7 +4,7 @@ import * as path from 'path';
 import { convertImageToMarkdown, convertAudioToMarkdown } from './services/llm';
 import { renderPdfPages } from './pdf-node';
 import { isAudioFile, isImageFile, isPdfFile, getFileKind, getAudioMimeType, mimeTypeForPath } from './utils/fileKind';
-import { PROVIDER_DEFAULTS } from './services/providerDefaults';
+import { PROVIDER_DEFAULTS, resolveAudioSettings } from './services/providerDefaults';
 import type { AppConfig } from './types';
 
 // The on-disk .media-markdown-converter.json shape — everything optional, so
@@ -12,7 +12,11 @@ import type { AppConfig } from './types';
 interface ConfigFile {
   provider?: string;
   model?: string;
+  audioProvider?: string;
   audioModel?: string;
+  audioApiKey?: string;
+  audioBaseUrl?: string;
+  audioUseApiKey?: boolean;
   apiKey?: string;
   baseUrl?: string;
   useApiKey?: boolean;
@@ -55,7 +59,10 @@ export async function main() {
     .requiredOption('-o, --output <dir>', 'Output directory for markdown files')
     .option('-p, --provider <name>', 'LLM provider (openai, anthropic, lmstudio, gemini, ollama, mistral, openrouter)')
     .option('-m, --model <name>', 'Model name')
-    .option('--audioModel <name>', 'Model name for audio transcription (openai, gemini, mistral, openrouter only)')
+    .option('--audioProvider <name>', 'Provider for audio transcription (openai, gemini, mistral, openrouter, openai-compatible). Defaults to --provider')
+    .option('--audioModel <name>', 'Model name for audio transcription (openai, gemini, mistral, openrouter, openai-compatible only)')
+    .option('--audioApiKey <key>', 'API key for the audio provider. Defaults to --apiKey')
+    .option('--audioBaseUrl <url>', 'API base URL for the audio provider. Defaults to --baseUrl')
     .option('-k, --apiKey <key>', 'API key')
     .option('-b, --baseUrl <url>', 'API base URL')
     .option('--stream', 'Stream output to stdout')
@@ -95,10 +102,27 @@ export async function main() {
 
   // Typed as the real AppConfig rather than a CLI-local look-alike, so the
   // calls below no longer need `as never` to reach the LLM layer.
+  // The audioProvider/audioApiKey/audioBaseUrl/audioUseApiKey fields stay
+  // `undefined` (not '') when neither a flag nor the config file supplies one,
+  // so resolveAudioSettings' inheritance rules apply — the CLI must not encode
+  // the fallbacks itself. Commander v15 keeps camelCase flags as-is, so
+  // --audioProvider/--audioApiKey/--audioBaseUrl read back as opts.* verbatim.
+  const audioProviderOverride = (opts.audioProvider || configFile?.audioProvider) as AppConfig['provider'] | undefined;
+
   const config: AppConfig = {
     provider: (opts.provider || configFile?.provider || defaults.provider) as AppConfig['provider'],
     model: opts.model || configFile?.model || defaults.model,
-    audioModel: opts.audioModel || configFile?.audioModel || defaults.audioModel,
+    audioProvider: audioProviderOverride,
+    // The main provider's audio default is meaningless on a different audio
+    // server (OpenAI's gpt-4o-audio-preview on a local whisper box), so only
+    // fall back to it when no audio provider override exists anywhere — then
+    // the resolver's `?? ''` yields an unset audio model instead.
+    audioModel: opts.audioModel || configFile?.audioModel || (audioProviderOverride ? undefined : defaults.audioModel),
+    audioApiKey: opts.audioApiKey || configFile?.audioApiKey,
+    audioBaseUrl: opts.audioBaseUrl || configFile?.audioBaseUrl,
+    // Mirrors configUseApiKey: passing any audio key implies the audio server
+    // needs one; otherwise defer to the file (undefined = inherit useApiKey).
+    audioUseApiKey: opts.audioApiKey !== undefined ? true : configFile?.audioUseApiKey,
     apiKey: opts.apiKey || configFile?.apiKey || '',
     baseUrl: opts.baseUrl || configFile?.baseUrl || defaults.baseUrl,
     useApiKey: configUseApiKey,
@@ -117,6 +141,19 @@ export async function main() {
       console.log('  API Key: (not required for this provider)');
     }
     console.log(`  Output: ${outputDir}`);
+
+    // Computed through the shared resolver — the CLI never touches the audio*
+    // fields itself, so this prints exactly what the LLM layer will use.
+    const audio = resolveAudioSettings(config);
+    console.log('Audio:');
+    console.log(`  Provider: ${audio.provider}`);
+    console.log(`  Model: ${audio.model || '(not set)'}`);
+    console.log(`  Base URL: ${audio.baseUrl || '(inherits)'}`);
+    if (audio.useApiKey) {
+      console.log(`  API Key: ${audio.apiKey ? '*** (configured)' : '(not set - will be required at runtime)'}`);
+    } else {
+      console.log('  API Key: (not required for this provider)');
+    }
     return;
   }
 
