@@ -13,6 +13,13 @@ files:
 asarUnpack:
   - node_modules/ffmpeg-static/**
 icon: build/icon.png
+# electron-updater checks GitHub Releases for new versions (see
+# electron/main.ts). electron-builder bakes this into the packaged
+# package.json's `update` field so the updater knows where to look.
+publish:
+  provider: github
+  owner: crembz
+  repo: media-markdown-converter
 
 win:
   icon: build/icon.png
