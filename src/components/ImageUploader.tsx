@@ -1,7 +1,27 @@
-import { useCallback, useMemo, useState } from 'react';
-import { useDropzone, type DropzoneOptions } from 'react-dropzone';
+// The drop/paste/browse entry point. Everything that yields files — drop,
+// paste (window-level while mounted), the Browse dialog — funnels through
+// `processFiles`, so single-file (preview) and multi-file (batch) handling
+// exists exactly once.
+//
+// Folder drops: react-dropzone's built-in folder walk has no depth/count
+// bound, so `getFilesFromEvent` replaces it with src/utils/directoryDrop
+// (depth <= 4, max 500 convertible files, fileKind-filtered). The DataTransfer
+// items MUST be snapshotted synchronously inside the handler — that's what
+// readDataTransferItems does at the top of collectDroppedFiles, before its
+// first await. Folder-walked files arrive as real File objects, so the
+// existing webUtils.getPathForFile logic resolves their disk paths exactly
+// like a loose-file drop; clipboard blobs have no path and land on the ''
+// path-less fallback.
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useDropzone, type DropEvent, type DropzoneOptions } from 'react-dropzone';
 import { isAudioFile } from '../utils/fileKind';
 import { resizeIfNeeded } from '../utils/image';
+import {
+  WALK_MAX_FILES,
+  collectDroppedFiles,
+  isAcceptedMediaName,
+} from '../utils/directoryDrop';
+import { filesFromClipboard } from '../utils/pasteFiles';
 import type { BatchFile } from '../types';
 
 interface ImageUploaderProps {
@@ -21,6 +41,8 @@ interface ImageUploaderProps {
 const ACCEPTED_TYPES: Record<string, string[]> = {
   'image/png': ['.png'],
   'image/jpeg': ['.jpg', '.jpeg'],
+  'image/gif': ['.gif'],
+  'image/bmp': ['.bmp'],
   'image/tiff': ['.tiff', '.tif'],
   'image/webp': ['.webp'],
   'application/pdf': ['.pdf'],
@@ -56,11 +78,30 @@ async function processUploadedImage(file: File, dataUri: string): Promise<string
   return dataUri;
 }
 
+/**
+ * Absolute disk path of a File, or '' when it has none (path-less fallback).
+ * Resolved through the preload bridge rather than the non-standard File.path,
+ * which Electron removed in v32. Wrapped in try/catch because the bridge only
+ * knows Files that came from a real drop or dialog — a clipboard-pasted File
+ * is synthesized in the renderer and webUtils.getPathForFile rejects it,
+ * which here simply means "no path", the same outcome as a path-less drop.
+ */
+function resolveDiskPath(file: File): string {
+  if (typeof window.electronAPI === 'undefined') return '';
+  try {
+    return window.electronAPI.getPathForFile(file);
+  } catch {
+    return '';
+  }
+}
+
 export default function ImageUploader({ onImageSelect, onPdfSelect, onAudioSelect, onFilesSelected, onLoadingState, onError }: ImageUploaderProps) {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const onDrop = useCallback(
+  // The one funnel every input path ends in: 1 file → the single-file
+  // preview branches (PDF / audio / image), 2+ → the batch queue.
+  const processFiles = useCallback(
     async (acceptedFiles: File[]) => {
       if (acceptedFiles.length === 0) return;
 
@@ -83,9 +124,7 @@ export default function ImageUploader({ onImageSelect, onPdfSelect, onAudioSelec
             // from disk via filePath (same bridge as the batch branch) so the
             // whole base64 body never crosses IPC for ffmpeg splitting. ''
             // for path-less drops keeps the base64 fallback alive.
-            const filePath = typeof window.electronAPI !== 'undefined'
-              ? window.electronAPI.getPathForFile(file)
-              : '';
+            const filePath = resolveDiskPath(file);
             onAudioSelect(dataUri, file.name, filePath);
           } else {
             const dataUri = await readFileAsDataUri(file);
@@ -112,12 +151,7 @@ export default function ImageUploader({ onImageSelect, onPdfSelect, onAudioSelec
           // never holds the bytes. Queueing an entry with an empty path
           // produced a file that was never converted and never reported as
           // failed, so drop it here and name it in an error instead.
-          //
-          // Resolved through the preload bridge rather than the non-standard
-          // File.path, which Electron removed in v32.
-          const filePath = typeof window.electronAPI !== 'undefined'
-            ? window.electronAPI.getPathForFile(file)
-            : '';
+          const filePath = resolveDiskPath(file);
           if (!filePath) {
             unresolved.push(file.name);
             continue;
@@ -147,12 +181,60 @@ export default function ImageUploader({ onImageSelect, onPdfSelect, onAudioSelec
     [onImageSelect, onPdfSelect, onAudioSelect, onFilesSelected, onLoadingState, onError],
   );
 
+  // Replaces react-dropzone's built-in event→File extraction so folder drops
+  // go through the bounded directoryDrop walk (the built-in one is unbounded).
+  // Click-to-browse (input change events) keeps react-dropzone's old behavior:
+  // its target.files pass straight through.
+  const getFilesFromEvent = useCallback(async (event: DropEvent): Promise<File[]> => {
+    if (typeof event === 'object' && event !== null && 'dataTransfer' in event && event.dataTransfer) {
+      const result = await collectDroppedFiles(event.dataTransfer.items);
+      setError(result.truncated
+        ? `That drop held more than ${WALK_MAX_FILES} convertible files — only the first ${WALK_MAX_FILES} were added.`
+        : null);
+      return result.files;
+    }
+    if (typeof event === 'object' && event !== null && 'target' in event && event.target) {
+      const inputFiles = (event.target as HTMLInputElement).files;
+      if (inputFiles) return Array.from(inputFiles);
+    }
+    return [];
+  }, []);
+
+  const onDrop = useCallback(
+    (acceptedFiles: File[]) => {
+      void processFiles(acceptedFiles);
+    },
+    [processFiles],
+  );
+
   const dropzoneOptions = useMemo<DropzoneOptions>(
-    () => ({ onDrop, accept: ACCEPTED_TYPES, multiple: true }),
-    [onDrop],
+    () => ({ onDrop, accept: ACCEPTED_TYPES, multiple: true, getFilesFromEvent }),
+    [onDrop, getFilesFromEvent],
   );
 
   const { getRootProps, getInputProps, isDragActive, open } = useDropzone(dropzoneOptions);
+
+  // Paste-to-convert, active while the uploader is mounted (which is while no
+  // preview/batch is loaded — exactly when there's something to paste INTO).
+  // Text-only clips map to zero files and leave the browser's default paste
+  // untouched; file/image clips take the same processFiles funnel as a drop,
+  // with getPathForFile deciding on-disk vs path-less per file.
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const files = filesFromClipboard(e.clipboardData);
+      if (files.length === 0) return;
+      e.preventDefault();
+      if (isLoading) return;
+      const accepted = files.filter((file) => isAcceptedMediaName(file.name));
+      if (accepted.length === 0) {
+        setError(`Clipboard files are not a convertible type: ${files.map((file) => file.name || 'unnamed file').join(', ')}`);
+        return;
+      }
+      void processFiles(accepted);
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [processFiles, isLoading]);
 
   return (
     <div className="image-uploader">
@@ -189,10 +271,10 @@ export default function ImageUploader({ onImageSelect, onPdfSelect, onAudioSelec
               <p className="dropzone__text">
                 {isDragActive
                   ? 'Drop the files here'
-                  : 'Drag & drop images, PDFs, or audio, or click to browse'}
+                  : 'Drag & drop images, PDFs, audio, or folders — or paste (Ctrl+V) — or click to browse'}
               </p>
 
-              <p className="dropzone__hint">PNG, JPG, TIFF, WEBP, PDF, MP3, WAV, M4A, FLAC, OGG, WEBM, AAC — multiple files supported</p>
+              <p className="dropzone__hint">PNG, JPG, GIF, BMP, TIFF, WEBP, PDF, MP3, WAV, M4A, FLAC, OGG, WEBM, AAC — multiple files and folders supported</p>
             </>
           )}
         </div>

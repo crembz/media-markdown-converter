@@ -65,6 +65,13 @@ export interface ProviderFieldsProps {
   /** Audio only: false renders the unsupported hint INSTEAD of the fields. */
   supported?: boolean;
   unsupportedHint?: string;
+  /**
+   * "Test connection" row (both sides). Optional — absent renders nothing,
+   * matching the pre-lane-C form. `result` is the explicit outcome line the
+   * caller got from useProviderRecall.fetchModelsNow's ModelFetchOutcome
+   * (null while idle/testing — the button's label covers that via `fetching`).
+   */
+  testConnection?: { onTest(): void; result: { ok: boolean; text: string } | null };
 }
 
 function capitalize(value: string): string {
@@ -97,6 +104,7 @@ export default function ProviderFields(props: ProviderFieldsProps) {
     errors,
     supported = true,
     unsupportedHint,
+    testConnection,
   } = props;
   // Password visibility is per-instance presentation state, so it lives here
   // (mirrors the old showApiKey / showAudioApiKey pair).
@@ -256,6 +264,32 @@ export default function ProviderFields(props: ProviderFieldsProps) {
             />
             {errors.baseUrl && <span className="error">{errors.baseUrl}</span>}
           </div>
+
+          {/* Explicit connection check with the credentials as typed. It runs
+              the same fetch as Fetch Models (useProviderRecall.fetchModelsNow),
+              so a success also refreshes the list; the caller keeps the
+              outcome line, including the superseded-fetch case (null). */}
+          {testConnection && (
+            <div className="test-connection">
+              <button
+                type="button"
+                className="btn-test"
+                onClick={testConnection.onTest}
+                disabled={fetching}
+                title="Check these credentials against the endpoint (this also refreshes the model list)"
+              >
+                {fetching ? 'Testing...' : 'Test connection'}
+              </button>
+              {testConnection.result && (
+                <span
+                  className={`test-connection__result${testConnection.result.ok ? ' test-connection__result--ok' : ' test-connection__result--error'}`}
+                  role="status"
+                >
+                  {testConnection.result.text}
+                </span>
+              )}
+            </div>
+          )}
         </>
       )}
     </>

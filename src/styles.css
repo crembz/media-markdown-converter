@@ -1105,7 +1105,8 @@ input[type='file'] {
   }
 
   .form-group select,
-  .form-group input {
+  .form-group input,
+  .form-group textarea {
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 6px;
@@ -1117,12 +1118,14 @@ input[type='file'] {
   }
 
   .form-group select:focus,
-  .form-group input:focus {
+  .form-group input:focus,
+  .form-group textarea:focus {
     border-color: var(--accent);
   }
 
   .form-group input[aria-invalid='true'],
-  .form-group select[aria-invalid='true'] {
+  .form-group select[aria-invalid='true'],
+  .form-group textarea[aria-invalid='true'] {
     border-color: var(--error);
   }
 
@@ -1317,4 +1320,75 @@ input[type='file'] {
 
   .btn-clear:hover {
     background: var(--surface);
+  }
+
+  /* Lane C settings controls. Tokens only, BEM names, no inline colors. */
+
+  /* Custom-instructions textareas: room to type, vertical resize only. */
+  .config-textarea {
+    min-height: 90px;
+    resize: vertical;
+  }
+
+  /* Checkbox rows (frontmatter). Labels inside .form-group already carry the
+     typography; this adds the checkbox alignment and keeps the row clickable. */
+  .config-checkbox {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.85rem;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+
+  .config-checkbox-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-left: 18px;
+  }
+
+  /* Per-section "Test connection" row: the button plus its explicit result
+     line (--ok/--error coloring of the fetchModelsNow outcome). */
+  .test-connection {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: -4px;
+    margin-bottom: 16px;
+  }
+
+  .btn-test {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 7px 14px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 0.85rem;
+    white-space: nowrap;
+    transition: background 0.15s;
+  }
+
+  .btn-test:hover:not(:disabled) {
+    background: var(--border);
+  }
+
+  .btn-test:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .test-connection__result {
+    font-size: 0.75rem;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .test-connection__result--ok {
+    color: var(--success);
+  }
+
+  .test-connection__result--error {
+    color: var(--error);
   }

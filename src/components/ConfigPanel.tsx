@@ -101,6 +101,23 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
   const [audioProvider, setAudioProvider] = useState<AudioProviderChoice>(AUDIO_SAME);
   const [errors, setErrors] = useState<Partial<Record<ProviderFieldErrorKey, string>>>({});
   const [outputFolder, setOutputFolder] = useState('');
+  // Lane C settings fields. All seeded from the loaded config by the single
+  // re-seed effect and written back by handleSave; blank ones are OMITTED
+  // there (mirroring the blank-audio-field rule), because absent is exactly
+  // "today's behavior" for every one of them (see the contract notes in
+  // src/types.ts).
+  const [customInstructions, setCustomInstructions] = useState('');
+  const [audioCustomInstructions, setAudioCustomInstructions] = useState('');
+  const [outputMode, setOutputMode] = useState<'fixed' | 'source'>('fixed');
+  const [watchFolder, setWatchFolder] = useState('');
+  const [frontmatterEnabled, setFrontmatterEnabled] = useState(false);
+  const [frontmatterSource, setFrontmatterSource] = useState(false);
+  const [frontmatterModel, setFrontmatterModel] = useState(false);
+  const [frontmatterDate, setFrontmatterDate] = useState(false);
+  // Explicit outcome line for each side's Test connection button; null =
+  // idle (or a superseded fetchModelsNow run — see ModelFetchOutcome).
+  const [visionTestResult, setVisionTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [audioTestResult, setAudioTestResult] = useState<{ ok: boolean; text: string } | null>(null);
 
   // The provider the audio side effectively transcribes against: '__same__'
   // collapses onto the document provider. Every audio recall map write and
@@ -160,6 +177,18 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
     }
     setErrors({});
     setOutputFolder(config?.outputFolder || '');
+    setCustomInstructions(config?.customInstructions ?? '');
+    setAudioCustomInstructions(config?.audioCustomInstructions ?? '');
+    setOutputMode(config?.outputMode === 'source' ? 'source' : 'fixed');
+    setWatchFolder(config?.watchFolder ?? '');
+    setFrontmatterEnabled(config?.frontmatter?.enabled ?? false);
+    setFrontmatterSource(config?.frontmatter?.source ?? false);
+    setFrontmatterModel(config?.frontmatter?.model ?? false);
+    setFrontmatterDate(config?.frontmatter?.date ?? false);
+    // A (re-)seed invalidates every earlier connection-test line — it speaks
+    // for credentials that may no longer be on screen.
+    setVisionTestResult(null);
+    setAudioTestResult(null);
   }, [config, seedDoc, seedAudio]);
 
   const handleProviderChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
@@ -177,6 +206,8 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
       audioRecall.followProvider(next);
     }
     setErrors({});
+    setVisionTestResult(null);
+    setAudioTestResult(null);
   };
 
   const handleAudioProviderChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
@@ -187,6 +218,8 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
     // (= inherit), the model to the provider's audio default.
     audioRecall.recallFor(effectiveAudioProviderKey(next, provider));
     setErrors({});
+    setVisionTestResult(null);
+    setAudioTestResult(null);
   };
 
   const clearError = (key: ProviderFieldErrorKey) => {
@@ -291,6 +324,25 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
       audioProvider: audioProvider !== AUDIO_SAME ? audioProvider : undefined,
       ...audioRecall.toPatch(),
       outputFolder: outputFolder || undefined,
+      // Lane C fields. Blank textareas are OMITTED (never ''), mirroring the
+      // blank-audio rule above: absent means byte-identical requests (lane P
+      // landed that contract), and a persisted '' could later grow meaning.
+      customInstructions: customInstructions.trim() || undefined,
+      audioCustomInstructions: audioCustomInstructions.trim() || undefined,
+      // 'fixed' is what absence already means (types.ts), so only 'source'
+      // needs to reach disk.
+      outputMode: outputMode === 'source' ? 'source' : undefined,
+      // Whole key omitted while disabled (absent = no frontmatter at all).
+      frontmatter: frontmatterEnabled
+        ? {
+            enabled: true,
+            source: frontmatterSource,
+            model: frontmatterModel,
+            date: frontmatterDate,
+          }
+        : undefined,
+      // Settings only STORES the path — the auto-convert trigger is lane G.
+      watchFolder: watchFolder || undefined,
     });
   };
 
@@ -318,6 +370,32 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
     if (folder) {
       setOutputFolder(folder);
     }
+  };
+
+  const handleBrowseWatchFolder = async () => {
+    if (typeof window.electronAPI === 'undefined') return;
+    const folder = await window.electronAPI.openDirectoryDialog();
+    if (folder) {
+      setWatchFolder(folder);
+    }
+  };
+
+  // Test connection: runs the side's own fetchModelsNow — same fetch, same
+  // token invalidation, and (audio side) the same live-form credential
+  // inheritance as its Fetch Models button — then shows the outcome as an
+  // explicit line instead of only filling the model dropdown. A null outcome
+  // means the run was superseded mid-flight (provider switch or re-seed):
+  // no result exists to show, so the line stays cleared rather than lying
+  // about a fetch the user already moved past.
+  const runConnectionTest = async (side: 'vision' | 'audio') => {
+    const recall = side === 'vision' ? docRecall : audioRecall;
+    const setResult = side === 'vision' ? setVisionTestResult : setAudioTestResult;
+    setResult(null);
+    const outcome = await recall.fetchModelsNow();
+    if (!outcome) return;
+    setResult(outcome.ok
+      ? { ok: true, text: `Connected — ${outcome.models.length} models available` }
+      : { ok: false, text: outcome.error });
   };
 
   return (
@@ -362,7 +440,8 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
             modelList={docRecall.list}
             fetching={docRecall.fetching}
             fetchError={docRecall.error}
-            onFetch={docRecall.fetchModelsNow}
+            onFetch={() => { void docRecall.fetchModelsNow(); }}
+            testConnection={{ onTest: () => { void runConnectionTest('vision'); }, result: visionTestResult }}
             fetchButtonTitle="Fetch available models from the configured endpoint"
             modelHint={
               provider === 'openrouter'
@@ -376,6 +455,21 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
               baseUrl: errors.baseUrl,
             }}
           />
+
+          <div className="form-group">
+            <label htmlFor="customInstructions">Custom instructions</label>
+            <textarea
+              id="customInstructions"
+              className="config-textarea"
+              rows={3}
+              value={customInstructions}
+              onChange={(e) => setCustomInstructions(e.target.value)}
+              placeholder="Optional extra guidance for the vision model"
+            />
+            <span className="form-hint">
+              Appended to the prompt for notes and images. Blank sends the standard prompt unchanged.
+            </span>
+          </div>
         </section>
 
         <section className="config-section" aria-labelledby="config-section-audio">
@@ -407,7 +501,8 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
             modelList={audioRecall.list}
             fetching={audioRecall.fetching}
             fetchError={audioRecall.error}
-            onFetch={audioRecall.fetchModelsNow}
+            onFetch={() => { void audioRecall.fetchModelsNow(); }}
+            testConnection={{ onTest: () => { void runConnectionTest('audio'); }, result: audioTestResult }}
             fetchButtonTitle="Fetch audio-capable models from the audio endpoint"
             modelHint={
               effectiveAudioProvider === 'openai-compatible'
@@ -422,38 +517,157 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
             supported={audioSupports}
             unsupportedHint={`${effectiveAudioProvider} does not support audio transcription. Set an audio provider that supports transcription (${AUDIO_CAPABLE_OPTIONS.join(' or ')}) or switch the document provider.`}
           />
+
+          {audioSupports && (
+            <div className="form-group">
+              <label htmlFor="audioCustomInstructions">Custom instructions</label>
+              <textarea
+                id="audioCustomInstructions"
+                className="config-textarea"
+                rows={3}
+                value={audioCustomInstructions}
+                onChange={(e) => setAudioCustomInstructions(e.target.value)}
+                placeholder="Optional extra guidance for the transcription model"
+              />
+              <span className="form-hint">
+                Transcription gets its own instructions — the document ones above are not reused. Blank sends the standard request unchanged.
+              </span>
+            </div>
+          )}
         </section>
 
-        <div className="form-group">
-          <label htmlFor="outputFolder">Output Folder</label>
-          <div className="output-folder-row">
-            <input
-              id="outputFolder"
-              type="text"
-              value={outputFolder}
-              readOnly
-              placeholder="No folder set"
-            />
-            <div className="output-folder-actions">
-              <button
-                type="button"
-                className="btn-browse"
-                onClick={handleBrowseFolder}
-              >
-                Browse
-              </button>
-              {outputFolder && (
+        <section className="config-section" aria-labelledby="config-section-output">
+          <h3 className="config-section__title" id="config-section-output">Output</h3>
+
+          <div className="form-group">
+            <label htmlFor="outputFolder">Output Folder</label>
+            <div className="output-folder-row">
+              <input
+                id="outputFolder"
+                type="text"
+                value={outputFolder}
+                readOnly
+                placeholder="No folder set"
+              />
+              <div className="output-folder-actions">
                 <button
                   type="button"
-                  className="btn-clear"
-                  onClick={() => setOutputFolder('')}
+                  className="btn-browse"
+                  onClick={handleBrowseFolder}
                 >
-                  Clear
+                  Browse
                 </button>
-              )}
+                {outputFolder && (
+                  <button
+                    type="button"
+                    className="btn-clear"
+                    onClick={() => setOutputFolder('')}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
             </div>
           </div>
-        </div>
+
+          <div className="form-group">
+            <label htmlFor="outputMode">Output Mode</label>
+            <select
+              id="outputMode"
+              value={outputMode}
+              onChange={(e) => setOutputMode(e.target.value === 'source' ? 'source' : 'fixed')}
+            >
+              <option value="fixed">Fixed output folder</option>
+              <option value="source">Next to each source file</option>
+            </select>
+            <span className="form-hint">
+              {outputMode === 'source'
+                ? 'Each .md is saved next to its source file. A set Output Folder above always wins; a source with no location on disk (a pasted image, say) needs a fixed output folder.'
+                : 'Every .md goes to the Output Folder above.'}
+            </span>
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="watchFolder">Watch Folder</label>
+            <div className="output-folder-row">
+              <input
+                id="watchFolder"
+                type="text"
+                value={watchFolder}
+                readOnly
+                placeholder="No folder watched"
+              />
+              <div className="output-folder-actions">
+                <button
+                  type="button"
+                  className="btn-browse"
+                  onClick={handleBrowseWatchFolder}
+                >
+                  Browse
+                </button>
+                {watchFolder && (
+                  <button
+                    type="button"
+                    className="btn-clear"
+                    onClick={() => setWatchFolder('')}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+            <span className="form-hint">
+              New files added to this folder are converted automatically.
+            </span>
+          </div>
+        </section>
+
+        <section className="config-section" aria-labelledby="config-section-frontmatter">
+          <h3 className="config-section__title" id="config-section-frontmatter">Frontmatter</h3>
+
+          <div className="form-group">
+            <label className="config-checkbox">
+              <input
+                type="checkbox"
+                checked={frontmatterEnabled}
+                onChange={(e) => setFrontmatterEnabled(e.target.checked)}
+              />
+              Add YAML frontmatter to saved files
+            </label>
+            <div className="config-checkbox-group">
+              <label className="config-checkbox">
+                <input
+                  type="checkbox"
+                  checked={frontmatterSource}
+                  disabled={!frontmatterEnabled}
+                  onChange={(e) => setFrontmatterSource(e.target.checked)}
+                />
+                Source filename
+              </label>
+              <label className="config-checkbox">
+                <input
+                  type="checkbox"
+                  checked={frontmatterModel}
+                  disabled={!frontmatterEnabled}
+                  onChange={(e) => setFrontmatterModel(e.target.checked)}
+                />
+                Model used
+              </label>
+              <label className="config-checkbox">
+                <input
+                  type="checkbox"
+                  checked={frontmatterDate}
+                  disabled={!frontmatterEnabled}
+                  onChange={(e) => setFrontmatterDate(e.target.checked)}
+                />
+                Conversion date
+              </label>
+            </div>
+            <span className="form-hint">
+              A metadata block at the top of each saved .md, holding the checked fields.
+            </span>
+          </div>
+        </section>
 
         <div className="config-actions">
           <button type="button" className="btn-cancel" onClick={handleClose}>

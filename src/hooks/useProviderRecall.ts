@@ -50,6 +50,17 @@ export interface ProviderRecallOptions<U extends boolean | undefined> {
   fetchCredentials?: () => { apiKey: string; baseUrl: string };
 }
 
+/**
+ * Result of one fetchModelsNow run for callers that need an outcome beyond the
+ * list/error state (ConfigPanel's Test connection line). `null` means the
+ * response was superseded (provider switched mid-flight) or the hook unmounted
+ * while the request was in flight — there is no result to display then.
+ */
+export type ModelFetchOutcome =
+  | { ok: true; models: string[] }
+  | { ok: false; error: string }
+  | null;
+
 export interface ProviderRecall<U extends boolean | undefined> {
   values: RecallValues<U>;
   maps: RecallMaps;
@@ -78,7 +89,7 @@ export interface ProviderRecall<U extends boolean | undefined> {
   setBaseUrl(value: string): void;
   setUseApiKey(value: U): void;
   setManual(value: boolean): void;
-  fetchModelsNow(): Promise<void>;
+  fetchModelsNow(): Promise<ModelFetchOutcome>;
   /** Save payload for this side, with the blank-means-OMITTED rules applied. */
   toPatch(): U extends boolean ? VisionPatch : AudioPatch;
 }
@@ -145,7 +156,7 @@ export function useProviderRecall<U extends boolean | undefined>(
 
   const setUseApiKey = (value: U) => setValues((prev) => ({ ...prev, useApiKey: value }));
 
-  const fetchModelsNow = async () => {
+  const fetchModelsNow = async (): Promise<ModelFetchOutcome> => {
     const token = (fetchTokenRef.current += 1);
     const provider = opts.effectiveProvider();
     const creds = opts.fetchCredentials
@@ -155,13 +166,19 @@ export function useProviderRecall<U extends boolean | undefined>(
     setError(null);
     try {
       const models = await opts.fetchModels(provider, creds.apiKey, creds.baseUrl);
-      if (token !== fetchTokenRef.current) return;
-      setList(sortModels(models));
+      // Superseded or unmounted: the state stays untouched, and the caller
+      // (ConfigPanel's Test connection line) gets null = "no result to show".
+      if (token !== fetchTokenRef.current) return null;
+      const sorted = sortModels(models);
+      setList(sorted);
       setFetching(false);
+      return { ok: true, models: sorted };
     } catch (e) {
-      if (token !== fetchTokenRef.current) return;
-      setError(e instanceof Error ? e.message : 'Failed to fetch models');
+      if (token !== fetchTokenRef.current) return null;
+      const message = e instanceof Error ? e.message : 'Failed to fetch models';
+      setError(message);
       setFetching(false);
+      return { ok: false, error: message };
     }
   };
 

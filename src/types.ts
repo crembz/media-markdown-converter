@@ -71,6 +71,13 @@ export interface AppConfig {
     model?: boolean;
     date?: boolean;
   };
+  /**
+   * Folder watched for new files (scanner workflows) — the auto-convert
+   * trigger lives in the electron/G IPC lane; Settings only stores the path.
+   * Absent or blank = no watch folder; blank is OMITTED on save (never ''),
+   * and the UI row mirrors `outputFolder`'s read-only + Browse pattern.
+   */
+  watchFolder?: string;
 
   // Audio-side overrides. Every field is optional so config.json files saved
   // before audio could use a different provider than vision remain valid with
