@@ -12,19 +12,55 @@
 // inherit the document settings wholesale, so configs saved before this split
 // loaded, render, and save exactly as they behaved before it existed.
 //
+// The field UI is one presentational component (ProviderFields) rendered
+// twice, and all per-side state — values, recall maps, model-fetch list and
+// token — lives in useProviderRecall instances. The recall-then-default
+// arithmetic (model always falls back to the provider default; vision URL
+// only-if-remembered; audio credentials recall-or-blank = inherit; useApiKey
+// never recalled) lives in services/providerRecall with a vitest suite, and
+// ConfigPanel no longer spells it out by hand. What stays here:
+//
+// - the provider/audioProvider select state, including the '__same__' choice;
+// - the single config-seeding effect (re-seeds both sides whenever App hands
+//   down a new config, keeping the set-state-in-effect warning count at its
+//   documented baseline);
+// - handleProviderChange's cross-coupling: while audio is on '__same__' it
+//   follows the document provider via an explicit audioRecall.followProvider()
+//   call — an EXPLICIT audio provider must never be clobbered by a document
+//   provider switch (the syncDefaults bug the pre-extraction comment logged);
+// - validate() and the save payload assembly;
+// - the audioSupports gate as a JSX conditional — the audio hook must stay
+//   mounted when hidden, or a brief excursion to an audio-incapable provider
+//   would drop typed-but-unsaved audio credentials.
+//
 // The inheritance rules themselves live in resolveAudioSettings
 // (services/providerDefaults) and are never re-implemented here. The one
-// exception is the effectiveAudio* values below, which mirror the same rules
-// over the *live form values* for the audio model fetch — the resolver reads
-// the saved config, which lags whatever the user is mid-way through typing.
+// exception is the fetchCredentials getter below, which mirrors the same
+// rules over the *live form values* for the audio model fetch — the resolver
+// reads the saved config, which lags whatever the user is mid-way through
+// typing.
 //
-// Blank audio credential fields mean "inherit", and saving omits them so an
-// empty string never reaches disk — that is what makes the resolver's
-// ||-inheritance unambiguous (see infra handoff §2).
-import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { AppConfig, getDefaultConfig } from '../services/config';
+// Blank audio credential fields mean "inherit", and saving omits them (the
+// audio hook's toPatch owns that rule) so an empty string never reaches disk
+// — that is what makes the resolver's ||-inheritance unambiguous.
+import React, { useCallback, useEffect, useState } from 'react';
+import type { AppConfig } from '../types';
 import { supportsAudio as providerSupportsAudio } from '../services/providerDefaults';
 import { fetchAvailableModels, fetchAudioCapableModels, fetchVisionCapableModels } from '../services/llm';
+import {
+  AUDIO_INITIAL,
+  AUDIO_RULES,
+  AUDIO_SAME,
+  VISION_INITIAL,
+  VISION_RULES,
+  effectiveAudioProviderKey,
+  seedAudioDefaults,
+  seedAudioFromConfig,
+  seedVisionDefaults,
+  seedVisionFromConfig,
+} from '../services/providerRecall';
+import { useProviderRecall } from '../hooks/useProviderRecall';
+import ProviderFields, { type ProviderFieldErrorKey } from './ProviderFields';
 
 type ConfigPanelProps = {
   config: AppConfig | null;
@@ -50,322 +86,156 @@ const PROVIDER_OPTIONS: AppConfig['provider'][] = [
  * Offered providers that can also transcribe audio. Derived from the list
  * above rather than hardcoded, so it can never name a provider the dropdown
  * no longer offers — it doubles as the audio provider select's option list
- * and as the wording of the "switch provider" hint. openai-compatible is in
- * it now that llm.ts routes its audio to /audio/transcriptions.
+ * and as the wording of the "switch provider" hint. openai-compatible is
+ * in it now that llm.ts routes its audio to /audio/transcriptions.
  */
 const AUDIO_CAPABLE_OPTIONS = PROVIDER_OPTIONS.filter(providerSupportsAudio);
 
-/** Select value meaning "no separate audio provider — inherit the document one". */
-const AUDIO_SAME = '__same__';
-
-type AudioProviderChoice = AppConfig['provider'] | typeof AUDIO_SAME;
-
 // Imported rather than redeclared: llm.ts rejects audio for anything outside
 // this list, so a local copy here could silently disagree with it.
-
-function sortModels(models: string[]): string[] {
-  return [...models].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
-}
+type AudioProviderChoice = AppConfig['provider'] | typeof AUDIO_SAME;
 
 export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProps) {
+  // Select state only — field values/maps/fetch state live in the two hooks.
   const [provider, setProvider] = useState<AppConfig['provider']>('openai');
-  const [model, setModel] = useState('');
-  const [modelsByProvider, setModelsByProvider] = useState<Record<string, string>>({});
-  const [apiKey, setApiKey] = useState('');
-  const [apiKeys, setApiKeys] = useState<Record<string, string>>({});
-  const [baseUrl, setBaseUrl] = useState('');
-  const [baseUrls, setBaseUrls] = useState<Record<string, string>>({});
-  const [useApiKey, setUseApiKey] = useState(true);
-  const [showApiKey, setShowApiKey] = useState(false);
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [availableModels, setAvailableModels] = useState<string[]>([]);
-  const [fetchingModels, setFetchingModels] = useState(false);
-  const [fetchError, setFetchError] = useState<string | null>(null);
-  const [showManualModel, setShowManualModel] = useState(false);
-
-  // Audio section — mirrors the vision controls, driven by its own provider.
   const [audioProvider, setAudioProvider] = useState<AudioProviderChoice>(AUDIO_SAME);
-  const [audioModel, setAudioModel] = useState('');
-  const [audioModelsByProvider, setAudioModelsByProvider] = useState<Record<string, string>>({});
-  const [audioModels, setAudioModels] = useState<string[]>([]);
-  const [audioApiKey, setAudioApiKey] = useState('');
-  const [audioApiKeys, setAudioApiKeys] = useState<Record<string, string>>({});
-  const [audioBaseUrl, setAudioBaseUrl] = useState('');
-  const [audioBaseUrls, setAudioBaseUrls] = useState<Record<string, string>>({});
-  // Passed through untouched on save: none of the offered audio providers is
-  // a local one, so this form never edits it — config file/env only.
-  const [audioUseApiKey, setAudioUseApiKey] = useState<boolean | undefined>(undefined);
-  const [showAudioApiKey, setShowAudioApiKey] = useState(false);
-  const [fetchingAudioModels, setFetchingAudioModels] = useState(false);
-  const [audioFetchError, setAudioFetchError] = useState<string | null>(null);
-  const [showManualAudioModel, setShowManualAudioModel] = useState(false);
-
+  const [errors, setErrors] = useState<Partial<Record<ProviderFieldErrorKey, string>>>({});
   const [outputFolder, setOutputFolder] = useState('');
-  // Identifies the newest model fetch. A slow response for a provider the user
-  // has since switched away from used to overwrite the new provider's lists.
-  const fetchTokenRef = useRef(0);
-  // Same invalidation pattern for the audio list, kept separate so a vision
-  // fetch in flight isn't cancelled by an audio fetch (and vice versa).
-  const audioFetchTokenRef = useRef(0);
-  // Document-side defaults only. Audio defaults are applied by the callers
-  // now that the audio provider may be a different one — this used to stomp
-  // audioModel even when audio ran on its own provider.
-  const syncDefaults = useCallback(
-    (prov: AppConfig['provider']) => {
-      const defaults = getDefaultConfig(prov);
-      setModel(defaults.model);
-      setBaseUrl(defaults.baseUrl);
-      setUseApiKey(defaults.useApiKey);
-    },
-    [],
-  );
+
+  // The provider the audio side effectively transcribes against: '__same__'
+  // collapses onto the document provider. Every audio recall map write and
+  // the save payload are keyed by THAT, never by the raw sentinel.
+  const effectiveAudioProvider = effectiveAudioProviderKey(audioProvider, provider);
+
+  const docRecall = useProviderRecall<boolean>({
+    effectiveProvider: () => provider,
+    rules: VISION_RULES,
+    initial: VISION_INITIAL,
+    // Vision-only now the audio list has its own button and provider;
+    // OpenRouter's catalog needs the vision-modality filter.
+    fetchModels: (prov, key, url) =>
+      prov === 'openrouter'
+        ? fetchVisionCapableModels(prov, key, url)
+        : fetchAvailableModels(prov, key, url),
+  });
+
+  const audioRecall = useProviderRecall({
+    effectiveProvider: () => effectiveAudioProviderKey(audioProvider, provider),
+    rules: AUDIO_RULES,
+    initial: AUDIO_INITIAL,
+    fetchModels: fetchAudioCapableModels,
+    // Mirror of resolveAudioSettings' credential inheritance over the LIVE
+    // form values: blank audio credentials fall back to the document inputs.
+    // The saved-config resolver can't be used here because the user is
+    // mid-edit and the form is ahead of config on disk.
+    fetchCredentials: (): { apiKey: string; baseUrl: string } => ({
+      apiKey: audioRecall.values.apiKey.trim() || docRecall.values.apiKey,
+      baseUrl: audioRecall.values.baseUrl.trim() || docRecall.values.baseUrl,
+    }),
+  });
+
+  // Stable across renders (useCallback in the hook) — the seeding effect
+  // depends on them and must not re-run when unrelated state changes.
+  const { seed: seedDoc } = docRecall;
+  const { seed: seedAudio } = audioRecall;
 
   useEffect(() => {
     if (config) {
+      // Legacy flat model/apiKey/baseUrl are seeded into the per-provider
+      // maps under the config's provider (only where the map lacks an
+      // entry), so switching away and back still recalls them — and the
+      // audio maps are keyed by the EFFECTIVE audio provider, so a pre-split
+      // config seeds under the document provider it transcribes with. The
+      // audio key/URL FIELDS stay blank unless an explicit audio value was
+      // saved: pre-filling the flat document value would snapshot the
+      // inheritance into an override. All in seedFromConfig (unit-tested).
+      seedDoc(seedVisionFromConfig(config));
+      seedAudio(seedAudioFromConfig(config));
       setProvider(config.provider);
-      // Backward compat: configs saved before per-provider model maps
-      // existed only have the legacy flat model/audioModel fields — seed
-      // the maps with them under the current provider so switching away
-      // and back still recalls them, same pattern as apiKeys/baseUrls below.
-      const models = { ...(config.modelsByProvider || {}) };
-      if (config.model && !models[config.provider]) {
-        models[config.provider] = config.model;
-      }
-      setModelsByProvider(models);
-      setModel(models[config.provider] ?? config.model);
-
-      // The audio maps are keyed by the EFFECTIVE audio provider, so a
-      // pre-split config (no audioProvider) seeds and recalls under the
-      // document provider it actually transcribes with.
-      const audioProviderKey = config.audioProvider ?? config.provider;
       setAudioProvider(config.audioProvider ?? AUDIO_SAME);
-
-      const legacyAudioModel = config.audioModel || getDefaultConfig(audioProviderKey).audioModel;
-      const audioModelsMap = { ...(config.audioModelsByProvider || {}) };
-      if (legacyAudioModel && !audioModelsMap[audioProviderKey]) {
-        audioModelsMap[audioProviderKey] = legacyAudioModel;
-      }
-      setAudioModelsByProvider(audioModelsMap);
-      setAudioModel(audioModelsMap[audioProviderKey] ?? legacyAudioModel ?? '');
-      // Backward compat: configs saved before per-provider keys existed only
-      // have the legacy flat apiKey field — seed the map with it under the
-      // current provider so switching away and back still recalls it.
-      const keys = { ...(config.apiKeys || {}) };
-      if (config.apiKey && !keys[config.provider]) {
-        keys[config.provider] = config.apiKey;
-      }
-      setApiKeys(keys);
-      setApiKey(keys[config.provider] ?? config.apiKey ?? '');
-      // Same backward-compat seeding for the per-provider URL map.
-      const urls = { ...(config.baseUrls || {}) };
-      if (config.baseUrl && !urls[config.provider]) {
-        urls[config.provider] = config.baseUrl;
-      }
-      setBaseUrls(urls);
-      setBaseUrl(urls[config.provider] ?? config.baseUrl ?? '');
-
-      // Audio credential maps get the same flat-field seeding under the
-      // audio provider. The FIELDS, though, only surface explicitly saved
-      // audio values — the flat-field entry seeded above stays map-only.
-      // Pre-filling a field with it would snapshot the inheritance into an
-      // override, so a later document key/URL change would no longer reach
-      // audio; blank correctly reads as "use the document one".
-      const audioKeys = { ...(config.audioApiKeys || {}) };
-      if (config.apiKey && !audioKeys[audioProviderKey]) {
-        audioKeys[audioProviderKey] = config.apiKey;
-      }
-      setAudioApiKeys(audioKeys);
-      setAudioApiKey(config.audioApiKey ?? (config.audioApiKeys || {})[audioProviderKey] ?? '');
-
-      const audioUrls = { ...(config.audioBaseUrls || {}) };
-      if (config.baseUrl && !audioUrls[audioProviderKey]) {
-        audioUrls[audioProviderKey] = config.baseUrl;
-      }
-      setAudioBaseUrls(audioUrls);
-      setAudioBaseUrl(config.audioBaseUrl ?? (config.audioBaseUrls || {})[audioProviderKey] ?? '');
-
-      setUseApiKey(config.useApiKey);
-      setAudioUseApiKey(config.audioUseApiKey);
     } else {
-      syncDefaults('openai');
+      seedDoc(seedVisionDefaults('openai'));
+      seedAudio(seedAudioDefaults('openai'));
       setAudioProvider(AUDIO_SAME);
-      setAudioModel(getDefaultConfig('openai').audioModel || '');
-      setAudioApiKeys({});
-      setAudioApiKey('');
-      setAudioBaseUrls({});
-      setAudioBaseUrl('');
-      setAudioUseApiKey(undefined);
     }
     setErrors({});
-    setAvailableModels(sortModels(config?.availableModels || []));
-    setAudioModels(sortModels(config?.audioModels || []));
-    setFetchError(null);
-    setAudioFetchError(null);
     setOutputFolder(config?.outputFolder || '');
-  }, [config, syncDefaults]);
-
-  // Any in-flight fetch resolving after unmount must not set state.
-  useEffect(() => () => {
-    fetchTokenRef.current += 1;
-    audioFetchTokenRef.current += 1;
-  }, []);
+  }, [config, seedDoc, seedAudio]);
 
   const handleProviderChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const next = e.target.value as AppConfig['provider'];
-    // Invalidates any in-flight model fetch for the previous provider.
-    fetchTokenRef.current += 1;
-    setFetchingModels(false);
     setProvider(next);
-    syncDefaults(next);
-    // Recall this provider's previously-selected model, or suggest the
-    // provider's default if it's never been configured before — same
-    // recall-then-fall-back-to-default technique as baseUrl below.
-    setModel(modelsByProvider[next] || getDefaultConfig(next).model);
-    // Recall this provider's previously-saved key, or blank the field if
-    // none was ever entered — API keys are per-provider, not shared state
-    // that should carry over when switching.
-    setApiKey(apiKeys[next] || '');
-    // Same for the base URL: if the user already customized it for this
-    // provider, keep that instead of overwriting with the provider default
-    // that syncDefaults just set.
-    if (baseUrls[next]) {
-      setBaseUrl(baseUrls[next]);
-    }
-    setAvailableModels([]);
-    setFetchError(null);
-    setShowManualModel(false);
+    // Token bump + defaults-then-recall + list/error/manual resets in one
+    // call (the defaults-then-recall order lives in resolveRecall).
+    docRecall.recallFor(next);
     // On '__same__' the audio provider follows the document one, so the
     // audio fields re-run the same recall-then-default dance. A blank audio
     // credential means "inherit", so falling back to blank (rather than a
     // remembered value) is always safe. An EXPLICIT audioProvider is a
     // different server: switching the document provider must not touch it.
     if (audioProvider === AUDIO_SAME) {
-      audioFetchTokenRef.current += 1;
-      setFetchingAudioModels(false);
-      setAudioModel(audioModelsByProvider[next] || getDefaultConfig(next).audioModel || '');
-      setAudioApiKey(audioApiKeys[next] || '');
-      setAudioBaseUrl(audioBaseUrls[next] || '');
-      setAudioModels([]);
-      setAudioFetchError(null);
-      setShowManualAudioModel(false);
+      audioRecall.followProvider(next);
     }
     setErrors({});
   };
 
   const handleAudioProviderChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const next = e.target.value as AudioProviderChoice;
-    // Invalidates any in-flight audio fetch for the previous provider.
-    audioFetchTokenRef.current += 1;
-    setFetchingAudioModels(false);
     setAudioProvider(next);
     // '__same__' means audio runs on the document provider, so that's the
     // provider whose recalled values apply. Credentials fall back to blank
     // (= inherit), the model to the provider's audio default.
-    const key = next === AUDIO_SAME ? provider : next;
-    setAudioModel(audioModelsByProvider[key] || getDefaultConfig(key).audioModel || '');
-    setAudioApiKey(audioApiKeys[key] || '');
-    setAudioBaseUrl(audioBaseUrls[key] || '');
-    setAudioModels([]);
-    setAudioFetchError(null);
-    setShowManualAudioModel(false);
+    audioRecall.recallFor(effectiveAudioProviderKey(next, provider));
     setErrors({});
   };
 
-  const handleFetchModels = async () => {
-    const token = (fetchTokenRef.current += 1);
-    const requestedProvider = provider;
-
-    setFetchingModels(true);
-    setFetchError(null);
-    try {
-      // Vision-only now the audio list has its own button and provider.
-      const models = requestedProvider === 'openrouter'
-        ? await fetchVisionCapableModels(requestedProvider, apiKey, baseUrl)
-        : await fetchAvailableModels(requestedProvider, apiKey, baseUrl);
-      if (token !== fetchTokenRef.current) return;
-      setAvailableModels(sortModels(models));
-      setFetchingModels(false);
-    } catch (e) {
-      if (token !== fetchTokenRef.current) return;
-      setFetchError(e instanceof Error ? e.message : 'Failed to fetch models');
-      setFetchingModels(false);
-    }
+  const clearError = (key: ProviderFieldErrorKey) => {
+    setErrors((prev) => (prev[key] ? { ...prev, [key]: '' } : prev));
   };
 
-  // Mirror of resolveAudioSettings' credential inheritance over the LIVE form
-  // values: blank audio credentials fall back to the document inputs. The
-  // saved-config resolver can't be used here because the user is mid-edit and
-  // the form is ahead of config on disk.
-  const effectiveAudioProvider: AppConfig['provider'] = audioProvider === AUDIO_SAME ? provider : audioProvider;
-  const effectiveAudioApiKey = audioApiKey.trim() || apiKey;
-  const effectiveAudioBaseUrl = audioBaseUrl.trim() || baseUrl;
-  const audioSupports = providerSupportsAudio(effectiveAudioProvider);
-
-  const handleFetchAudioModels = async () => {
-    const token = (audioFetchTokenRef.current += 1);
-    const requestedProvider = effectiveAudioProvider;
-
-    setFetchingAudioModels(true);
-    setAudioFetchError(null);
-    try {
-      const models = await fetchAudioCapableModels(requestedProvider, effectiveAudioApiKey, effectiveAudioBaseUrl);
-      if (token !== audioFetchTokenRef.current) return;
-      setAudioModels(sortModels(models));
-      setFetchingAudioModels(false);
-    } catch (e) {
-      if (token !== audioFetchTokenRef.current) return;
-      setAudioFetchError(e instanceof Error ? e.message : 'Failed to fetch models');
-      setFetchingAudioModels(false);
-    }
-  };
-
-  const handleModelSelect = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    if (e.target.value === '__other__') {
-      setShowManualModel(true);
+  const handleVisionField = (field: 'apiKey' | 'model' | 'baseUrl', value: string) => {
+    if (field === 'apiKey') {
+      docRecall.setApiKey(value);
+    } else if (field === 'baseUrl') {
+      docRecall.setBaseUrl(value);
     } else {
-      setShowManualModel(false);
-      const value = e.target.value;
-      setModel(value);
-      setModelsByProvider(prev => ({ ...prev, [provider]: value }));
-      if (errors.model) setErrors(prev => ({ ...prev, model: '' }));
+      docRecall.commitModel(value);
     }
+    clearError(field);
   };
 
-  const handleManualModelChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const value = e.target.value;
-    setModel(value);
-    setModelsByProvider(prev => ({ ...prev, [provider]: value }));
-    if (errors.model) setErrors(prev => ({ ...prev, model: '' }));
+  const handleVisionModelSelect = (value: string) => {
+    docRecall.setManual(false);
+    docRecall.commitModel(value);
+    clearError('model');
   };
 
-  const handleAudioModelSelect = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    if (e.target.value === '__other__') {
-      setShowManualAudioModel(true);
+  const handleAudioField = (field: 'apiKey' | 'model' | 'baseUrl', value: string) => {
+    if (field === 'apiKey') {
+      audioRecall.setApiKey(value);
+    } else if (field === 'baseUrl') {
+      audioRecall.setBaseUrl(value);
     } else {
-      setShowManualAudioModel(false);
-      const value = e.target.value;
-      setAudioModel(value);
-      // Recalled under the audio provider — with two providers in play the
-      // old `[provider]` key would have filed it under the wrong server.
-      setAudioModelsByProvider(prev => ({ ...prev, [effectiveAudioProvider]: value }));
-      if (errors.audioModel) setErrors(prev => ({ ...prev, audioModel: '' }));
+      audioRecall.commitModel(value);
     }
+    clearError(field === 'apiKey' ? 'audioApiKey' : field === 'baseUrl' ? 'audioBaseUrl' : 'audioModel');
   };
 
-  const handleManualAudioModelChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const value = e.target.value;
-    setAudioModel(value);
-    setAudioModelsByProvider(prev => ({ ...prev, [effectiveAudioProvider]: value }));
-    if (errors.audioModel) setErrors(prev => ({ ...prev, audioModel: '' }));
+  const handleAudioModelSelect = (value: string) => {
+    audioRecall.setManual(false);
+    audioRecall.commitModel(value);
+    clearError('audioModel');
   };
 
   const validate = (): boolean => {
-    const next: Record<string, string> = {};
+    const next: Partial<Record<ProviderFieldErrorKey, string>> = {};
+    const vision = docRecall.values;
+    const audio = audioRecall.values;
 
     if (!provider) next.provider = 'Provider is required';
-    if (!model.trim()) next.model = 'Model is required';
-    if (useApiKey && !apiKey.trim()) next.apiKey = 'API key is required';
-    if ((provider === 'openai-compatible' || provider === 'lmstudio' || provider === 'ollama') && !baseUrl.trim()) {
+    if (!vision.model.trim()) next.model = 'Model is required';
+    if (vision.useApiKey && !vision.apiKey.trim()) next.apiKey = 'API key is required';
+    if ((provider === 'openai-compatible' || provider === 'lmstudio' || provider === 'ollama') && !vision.baseUrl.trim()) {
       next.baseUrl = 'Base URL is required';
     }
 
@@ -375,16 +245,16 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
     if (audioProvider !== AUDIO_SAME) {
       // No fallback to the document model when audio is on its own server —
       // a vision model id almost certainly doesn't exist there.
-      if (!audioModel.trim()) next.audioModel = 'Audio model is required when a separate audio provider is set';
+      if (!audio.model.trim()) next.audioModel = 'Audio model is required when a separate audio provider is set';
       // A blank audio URL inherits the document one, so it's only unresolvable
       // when both sides are blank.
-      if (effectiveAudioProvider === 'openai-compatible' && !audioBaseUrl.trim() && !baseUrl.trim()) {
+      if (effectiveAudioProvider === 'openai-compatible' && !audio.baseUrl.trim() && !vision.baseUrl.trim()) {
         next.audioBaseUrl = 'Base URL is required';
       }
       // Credentials inherit the same way; demand one only when audio
       // effectively needs a key and neither side provides one.
-      const audioNeedsKey = audioUseApiKey ?? useApiKey;
-      if (audioNeedsKey && !audioApiKey.trim() && !apiKey.trim()) {
+      const audioNeedsKey = audio.useApiKey ?? vision.useApiKey;
+      if (audioNeedsKey && !audio.apiKey.trim() && !vision.apiKey.trim()) {
         next.audioApiKey = 'API key is required';
       }
     }
@@ -398,30 +268,15 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
 
   const handleSave = () => {
     if (!validate()) return;
+    // Every blank audio field is OMITTED rather than saved as '' (the audio
+    // patch owns that rule): resolveAudioSettings' ||-inheritance treats ''
+    // and absent alike, so persisting '' would snapshot the inheritance into
+    // an override and a later document-side change would no longer reach
+    // audio. audioUseApiKey is config file/env only — read and handed back.
     onSave({
-      provider,
-      model,
-      apiKey,
-      apiKeys: { ...apiKeys, [provider]: apiKey },
-      baseUrl,
-      baseUrls: { ...baseUrls, [provider]: baseUrl },
-      useApiKey,
-      availableModels,
-      modelsByProvider: { ...modelsByProvider, [provider]: model },
-      // Every blank audio field is OMITTED rather than saved as '':
-      // resolveAudioSettings' ||-inheritance treats '' and absent alike, so
-      // persisting '' would snapshot the inheritance into an override and a
-      // later document-side change would no longer reach audio.
+      ...docRecall.toPatch(),
       audioProvider: audioProvider !== AUDIO_SAME ? audioProvider : undefined,
-      audioModel: audioModel.trim() || undefined,
-      audioApiKey: audioApiKey.trim() || undefined,
-      audioBaseUrl: audioBaseUrl.trim() || undefined,
-      // Config file/env only — this form reads it and hands it straight back.
-      audioUseApiKey,
-      audioApiKeys: { ...audioApiKeys, [effectiveAudioProvider]: audioApiKey },
-      audioBaseUrls: { ...audioBaseUrls, [effectiveAudioProvider]: audioBaseUrl },
-      audioModels: audioSupports ? audioModels : [],
-      audioModelsByProvider: { ...audioModelsByProvider, [effectiveAudioProvider]: audioModel },
+      ...audioRecall.toPatch(),
       outputFolder: outputFolder || undefined,
     });
   };
@@ -442,6 +297,7 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
   }, [handleClose]);
 
   const isLocalProvider = provider === 'lmstudio' || provider === 'ollama';
+  const audioSupports = providerSupportsAudio(effectiveAudioProvider);
 
   const handleBrowseFolder = async () => {
     if (typeof window.electronAPI === 'undefined') return;
@@ -456,314 +312,103 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
       <div className="config-panel" onClick={(e) => e.stopPropagation()}>
         <h2>LLM Configuration</h2>
 
+        {/* Transient signal from the main process (PLAN.md R1): these saved
+            credentials could not be decrypted, so load blanked only them and
+            kept the rest of the config. Not dismissible — it disappears on
+            its own once Save re-encrypts fresh values (the saved-config
+            state we receive never carries the field after a save). */}
+        {config?.credentialsDecryptFailed && config.credentialsDecryptFailed.length > 0 && (
+          <div className="config-panel__decrypt-notice" role="alert">
+            <p className="config-panel__decrypt-notice-text">
+              Your saved {config.credentialsDecryptFailed.join(', ')} could not be decrypted (the OS keychain may have reset). Re-enter them and Save to restore.
+            </p>
+          </div>
+        )}
+
         <section className="config-section" aria-labelledby="config-section-vision">
           <h3 className="config-section__title" id="config-section-vision">Documents (vision)</h3>
 
-          <div className="form-group">
-            <label htmlFor="provider">Provider</label>
-            <select
-              id="provider"
-              value={provider}
-              onChange={handleProviderChange}
-              aria-invalid={!!errors.provider}
-            >
-              {/* A config saved with a provider that is no longer offered still
-                  needs an option of its own — without one the select renders
-                  blank and misrepresents what the app will actually use. It
-                  stays selectable so switching away from it isn't a one-way
-                  door, but it isn't in the list for anyone else. */}
-              {!PROVIDER_OPTIONS.includes(provider) && (
-                <option value={provider}>{provider} (current)</option>
-              )}
-              {PROVIDER_OPTIONS.map((opt) => (
-                <option key={opt} value={opt}>
-                  {opt}
-                </option>
-              ))}
-            </select>
-            {errors.provider && <span className="error">{errors.provider}</span>}
-          </div>
-
-          <div className="form-group">
-            <label htmlFor="apiKey">API Key</label>
-            {isLocalProvider && (
-              <label className="use-apikey-toggle">
-                <input
-                  type="checkbox"
-                  checked={useApiKey}
-                  onChange={(e) => setUseApiKey(e.target.checked)}
-                />
-                Use API Key
-              </label>
-            )}
-            <div className="password-input">
-              <input
-                id="apiKey"
-                type={showApiKey ? 'text' : 'password'}
-                value={apiKey}
-                onChange={(e) => {
-                  const value = e.target.value;
-                  setApiKey(value);
-                  setApiKeys(prev => ({ ...prev, [provider]: value }));
-                  if (errors.apiKey) setErrors(prev => ({ ...prev, apiKey: '' }));
-                }}
-                placeholder="sk-..."
-                disabled={isLocalProvider && !useApiKey}
-                aria-invalid={!!errors.apiKey}
-              />
-              <button
-                type="button"
-                className="toggle-visibility"
-                onClick={() => setShowApiKey(v => !v)}
-                aria-label={showApiKey ? 'Hide API key' : 'Show API key'}
-              >
-                {showApiKey ? 'Hide' : 'Show'}
-              </button>
-            </div>
-            {errors.apiKey && <span className="error">{errors.apiKey}</span>}
-          </div>
-
-          <div className="form-group">
-            <label htmlFor="model">Model</label>
-            <div className="model-row">
-              {availableModels.length > 0 && !showManualModel ? (
-                <select
-                  id="model"
-                  value={model || ''}
-                  onChange={handleModelSelect}
-                  aria-invalid={!!errors.model}
-                >
-                  <option value="" disabled>
-                    Select a model
-                  </option>
-                  {/* A configured model that isn't in the fetched list still
-                      needs an option of its own, or the select renders blank and
-                      React warns about a value with no matching option — which
-                      is what the old '__custom__' sentinel did. */}
-                  {model && !availableModels.includes(model) && (
-                    <option value={model}>{model} (current)</option>
-                  )}
-                  {availableModels.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                  <option value="__other__">Other...</option>
-                </select>
-              ) : (
-                <input
-                  id="model"
-                  type="text"
-                  value={model}
-                  onChange={handleManualModelChange}
-                  placeholder="Enter model name"
-                  aria-invalid={!!errors.model}
-                />
-              )}
-              <button
-                type="button"
-                className="btn-fetch"
-                onClick={handleFetchModels}
-                disabled={fetchingModels}
-                title="Fetch available models from the configured endpoint"
-              >
-                {fetchingModels ? 'Fetching...' : 'Fetch Models'}
-              </button>
-            </div>
-            {fetchError && (
-              <div className="fetch-error">
-                <span className="error">{fetchError}</span>
-                <button type="button" className="btn-retry" onClick={handleFetchModels}>
-                  Retry
-                </button>
-              </div>
-            )}
-            {errors.model && <span className="error">{errors.model}</span>}
-            <span className="form-hint">
-              {provider === 'openrouter'
+          <ProviderFields
+            idPrefix=""
+            provider={provider}
+            providerOptions={PROVIDER_OPTIONS}
+            onProviderChange={handleProviderChange}
+            values={docRecall.values}
+            onFieldChange={handleVisionField}
+            onModelSelect={handleVisionModelSelect}
+            onManualToggle={docRecall.setManual}
+            manual={docRecall.manual}
+            placeholders={{
+              apiKey: 'sk-...',
+              model: 'Enter model name',
+              baseUrl: 'https://api.openai.com',
+            }}
+            revealKeyLabels={{ show: 'Show API key', hide: 'Hide API key' }}
+            requiredUrlProviders={['openai-compatible', 'lmstudio', 'ollama']}
+            keyToggle={{ show: isLocalProvider, checked: docRecall.values.useApiKey, onChange: docRecall.setUseApiKey }}
+            modelList={docRecall.list}
+            fetching={docRecall.fetching}
+            fetchError={docRecall.error}
+            onFetch={docRecall.fetchModelsNow}
+            fetchButtonTitle="Fetch available models from the configured endpoint"
+            modelHint={
+              provider === 'openrouter'
                 ? 'Showing vision-capable models from OpenRouter\'s catalog. Pick "Other..." to enter any model manually.'
-                : 'Showing all models from this endpoint. Pick "Other..." to enter any model manually.'}
-            </span>
-          </div>
-
-          <div className="form-group">
-            <label htmlFor="baseUrl">
-              Base URL
-              {provider === 'openai-compatible' && (
-                <span className="required-badge">Required</span>
-              )}
-              {provider === 'lmstudio' && (
-                <span className="required-badge">Required</span>
-              )}
-              {provider === 'ollama' && (
-                <span className="required-badge">Required</span>
-              )}
-            </label>
-            <input
-              id="baseUrl"
-              type="url"
-              value={baseUrl}
-              onChange={(e) => {
-                const value = e.target.value;
-                setBaseUrl(value);
-                setBaseUrls(prev => ({ ...prev, [provider]: value }));
-                if (errors.baseUrl) setErrors(prev => ({ ...prev, baseUrl: '' }));
-              }}
-              placeholder="https://api.openai.com"
-              aria-invalid={!!errors.baseUrl}
-            />
-            {errors.baseUrl && <span className="error">{errors.baseUrl}</span>}
-          </div>
+                : 'Showing all models from this endpoint. Pick "Other..." to enter any model manually.'
+            }
+            errors={{
+              provider: errors.provider,
+              apiKey: errors.apiKey,
+              model: errors.model,
+              baseUrl: errors.baseUrl,
+            }}
+          />
         </section>
 
         <section className="config-section" aria-labelledby="config-section-audio">
           <h3 className="config-section__title" id="config-section-audio">Audio (transcription)</h3>
 
-          <div className="form-group">
-            <label htmlFor="audioProvider">Provider</label>
-            <select id="audioProvider" value={audioProvider} onChange={handleAudioProviderChange}>
-              <option value={AUDIO_SAME}>Same as document provider</option>
-              {/* Same "(current)" trick as the document select: a config saved
-                  with an audio provider this list doesn't offer still needs an
-                  option, or the select renders blank. */}
-              {audioProvider !== AUDIO_SAME && !AUDIO_CAPABLE_OPTIONS.includes(audioProvider) && (
-                <option value={audioProvider}>{audioProvider} (current)</option>
-              )}
-              {AUDIO_CAPABLE_OPTIONS.map((opt) => (
-                <option key={opt} value={opt}>
-                  {opt}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {audioSupports ? (
-            <>
-              <div className="form-group">
-                <label htmlFor="audioApiKey">API Key</label>
-                {/* No useApiKey toggle here: none of the offered audio
-                    providers is a local one, and audioUseApiKey is
-                    config-file/env-only (passed through on save). */}
-                <div className="password-input">
-                  <input
-                    id="audioApiKey"
-                    type={showAudioApiKey ? 'text' : 'password'}
-                    value={audioApiKey}
-                    onChange={(e) => {
-                      const value = e.target.value;
-                      setAudioApiKey(value);
-                      // Recalled per EFFECTIVE audio provider — under
-                      // '__same__' that's the document provider, and the typed
-                      // value is still what would transcribe there.
-                      setAudioApiKeys(prev => ({ ...prev, [effectiveAudioProvider]: value }));
-                      if (errors.audioApiKey) setErrors(prev => ({ ...prev, audioApiKey: '' }));
-                    }}
-                    placeholder="Leave blank to use the document API key"
-                    aria-invalid={!!errors.audioApiKey}
-                  />
-                  <button
-                    type="button"
-                    className="toggle-visibility"
-                    onClick={() => setShowAudioApiKey(v => !v)}
-                    aria-label={showAudioApiKey ? 'Hide audio API key' : 'Show audio API key'}
-                  >
-                    {showAudioApiKey ? 'Hide' : 'Show'}
-                  </button>
-                </div>
-                {errors.audioApiKey && <span className="error">{errors.audioApiKey}</span>}
-              </div>
-
-              <div className="form-group">
-                <label htmlFor="audioModel">Audio Model</label>
-                <div className="model-row">
-                  {audioModels.length > 0 && !showManualAudioModel ? (
-                    <select
-                      id="audioModel"
-                      value={audioModel || ''}
-                      onChange={handleAudioModelSelect}
-                      aria-invalid={!!errors.audioModel}
-                    >
-                      <option value="" disabled>
-                        Select a model
-                      </option>
-                      {/* "(current)" option, same reason as the model selects
-                          above. */}
-                      {audioModel && !audioModels.includes(audioModel) && (
-                        <option value={audioModel}>{audioModel} (current)</option>
-                      )}
-                      {audioModels.map((m) => (
-                        <option key={m} value={m}>
-                          {m}
-                        </option>
-                      ))}
-                      <option value="__other__">Other...</option>
-                    </select>
-                  ) : (
-                    <input
-                      id="audioModel"
-                      type="text"
-                      value={audioModel}
-                      onChange={handleManualAudioModelChange}
-                      placeholder="Model used for audio transcription"
-                      aria-invalid={!!errors.audioModel}
-                    />
-                  )}
-                  <button
-                    type="button"
-                    className="btn-fetch"
-                    onClick={handleFetchAudioModels}
-                    disabled={fetchingAudioModels}
-                    title="Fetch audio-capable models from the audio endpoint"
-                  >
-                    {fetchingAudioModels ? 'Fetching...' : 'Fetch Models'}
-                  </button>
-                </div>
-                {audioFetchError && (
-                  <div className="fetch-error">
-                    <span className="error">{audioFetchError}</span>
-                    <button type="button" className="btn-retry" onClick={handleFetchAudioModels}>
-                      Retry
-                    </button>
-                  </div>
-                )}
-                {errors.audioModel && <span className="error">{errors.audioModel}</span>}
-                <span className="form-hint">
-                  {effectiveAudioProvider === 'openai-compatible'
-                    ? 'Generic OpenAI-compatible servers expose no modality metadata, so this model list is unfiltered. Pick "Other..." to enter any model manually; transcription calls the OpenAI-style /audio/transcriptions endpoint.'
-                    : 'Showing audio-capable models from this endpoint. Pick "Other..." to enter any model manually.'}
-                </span>
-              </div>
-
-              <div className="form-group">
-                <label htmlFor="audioBaseUrl">
-                  Base URL
-                  {effectiveAudioProvider === 'openai-compatible' && (
-                    <span className="required-badge">Required</span>
-                  )}
-                </label>
-                <input
-                  id="audioBaseUrl"
-                  type="url"
-                  value={audioBaseUrl}
-                  onChange={(e) => {
-                    const value = e.target.value;
-                    setAudioBaseUrl(value);
-                    setAudioBaseUrls(prev => ({ ...prev, [effectiveAudioProvider]: value }));
-                    if (errors.audioBaseUrl) setErrors(prev => ({ ...prev, audioBaseUrl: '' }));
-                  }}
-                  placeholder="Leave blank to use the document base URL"
-                  aria-invalid={!!errors.audioBaseUrl}
-                />
-                {errors.audioBaseUrl && <span className="error">{errors.audioBaseUrl}</span>}
-              </div>
-            </>
-          ) : (
-            <span className="form-hint">
-              {effectiveAudioProvider} does not support audio transcription. Set an audio
-              provider that supports transcription ({AUDIO_CAPABLE_OPTIONS.join(' or ')})
-              or switch the document provider.
-            </span>
-          )}
+          {/* The unsupported gate hides the fields but NEVER the audio hook
+              state (it lives in ConfigPanel, not this component) — a brief
+              excursion to an audio-incapable provider must not drop typed
+              credentials. */}
+          <ProviderFields
+            idPrefix="audio"
+            provider={audioProvider}
+            providerOptions={AUDIO_CAPABLE_OPTIONS}
+            sameOption={{ value: AUDIO_SAME, label: 'Same as document provider' }}
+            onProviderChange={handleAudioProviderChange}
+            values={audioRecall.values}
+            onFieldChange={handleAudioField}
+            onModelSelect={handleAudioModelSelect}
+            onManualToggle={audioRecall.setManual}
+            manual={audioRecall.manual}
+            modelLabel="Audio Model"
+            placeholders={{
+              apiKey: 'Leave blank to use the document API key',
+              model: 'Model used for audio transcription',
+              baseUrl: 'Leave blank to use the document base URL',
+            }}
+            revealKeyLabels={{ show: 'Show audio API key', hide: 'Hide audio API key' }}
+            requiredUrlProviders={['openai-compatible']}
+            modelList={audioRecall.list}
+            fetching={audioRecall.fetching}
+            fetchError={audioRecall.error}
+            onFetch={audioRecall.fetchModelsNow}
+            fetchButtonTitle="Fetch audio-capable models from the audio endpoint"
+            modelHint={
+              effectiveAudioProvider === 'openai-compatible'
+                ? 'Generic OpenAI-compatible servers expose no modality metadata, so this model list is unfiltered. Pick "Other..." to enter any model manually; transcription calls the OpenAI-style /audio/transcriptions endpoint.'
+                : 'Showing audio-capable models from this endpoint. Pick "Other..." to enter any model manually.'
+            }
+            errors={{
+              apiKey: errors.audioApiKey,
+              model: errors.audioModel,
+              baseUrl: errors.audioBaseUrl,
+            }}
+            supported={audioSupports}
+            unsupportedHint={`${effectiveAudioProvider} does not support audio transcription. Set an audio provider that supports transcription (${AUDIO_CAPABLE_OPTIONS.join(' or ')}) or switch the document provider.`}
+          />
         </section>
 
         <div className="form-group">
