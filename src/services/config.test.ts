@@ -1,0 +1,149 @@
+// The renderer's config entry point has two branches: the env branch (a
+// complete VITE_LLM_* block, see .env.example) and the file branch, which reads
+// config.json through window.electronAPI.loadConfig(). The Settings-only
+// contract fields — customInstructions, audioCustomInstructions, outputMode,
+// frontmatter — deliberately have NO env var, so the file branch is the only
+// path that can deliver them. Drop one there and the setting silently stops
+// working after a restart even though config.json still holds it, which is
+// exactly the failure this suite pins.
+//
+// vitest runs in a node environment (vitest.config.ts), so `window` is stubbed
+// per test with vi.stubGlobal — the same shape llm.test.ts uses — and
+// vi.stubEnv drives the env branch (it writes process.env AND import.meta.env).
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AppConfig } from '../types';
+import { loadConfig } from './config';
+
+/**
+ * A stored config.json for the tests: `provider` is the only field loadConfig
+ * requires before it takes the file branch, everything else is optional so each
+ * case can carry precisely the fields it is about.
+ */
+type StoredFixture = Partial<AppConfig> & Pick<AppConfig, 'provider'>;
+
+/** Stub the IPC-backed file read; returns the spy so a test can assert on it. */
+function stubFileConfig(stored: StoredFixture | null) {
+  const loadConfigIpc = vi.fn(async () => stored as AppConfig | null);
+  vi.stubGlobal('window', { electronAPI: { loadConfig: loadConfigIpc } });
+  return loadConfigIpc;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+describe('loadConfig — file branch passthrough of the Settings-only fields', () => {
+  it('passes customInstructions, audioCustomInstructions, outputMode and frontmatter through', async () => {
+    stubFileConfig({
+      provider: 'openai',
+      model: 'gpt-4o',
+      customInstructions: 'Render tables as markdown tables.',
+      audioCustomInstructions: 'The interviewer is called Mara.',
+      outputMode: 'source',
+      frontmatter: { enabled: true, source: true, model: false, date: true },
+    });
+
+    const config = await loadConfig();
+
+    expect(config?.customInstructions).toBe('Render tables as markdown tables.');
+    expect(config?.audioCustomInstructions).toBe('The interviewer is called Mara.');
+    expect(config?.outputMode).toBe('source');
+    expect(config?.frontmatter).toEqual({ enabled: true, source: true, model: false, date: true });
+  });
+
+  it('leaves all four undefined when an older config.json has none (zero migration)', async () => {
+    stubFileConfig({ provider: 'openai', model: 'gpt-4o' });
+
+    const config = await loadConfig();
+
+    // Not '', not 'fixed', not { enabled: false }: every reader treats
+    // undefined as "today's behavior", so normalising here would turn "unset"
+    // into an explicit choice the Settings UI could never clear again.
+    expect(config?.customInstructions).toBeUndefined();
+    expect(config?.audioCustomInstructions).toBeUndefined();
+    expect(config?.outputMode).toBeUndefined();
+    expect(config?.frontmatter).toBeUndefined();
+  });
+
+  it('hands a partial frontmatter object back untouched — no field defaults injected', async () => {
+    stubFileConfig({ provider: 'openai', frontmatter: { enabled: true } });
+
+    const config = await loadConfig();
+
+    expect(config?.frontmatter).toEqual({ enabled: true });
+  });
+
+  it('passes an explicitly blank instruction string through verbatim', async () => {
+    // Blanking/omission is the Settings form's rule (its toPatch omits blanks so
+    // inheritance stays unambiguous); loadConfig is a straight passthrough, so
+    // a hand-edited config.json value is never rewritten on the way in.
+    stubFileConfig({ provider: 'openai', customInstructions: '' });
+
+    const config = await loadConfig();
+
+    expect(config?.customInstructions).toBe('');
+  });
+
+  it('does not disturb the pre-existing file-branch fields', async () => {
+    stubFileConfig({ provider: 'openai', outputMode: 'source' });
+
+    const config = await loadConfig();
+
+    expect(config?.provider).toBe('openai');
+    expect(config?.outputFolder).toBe('');
+    expect(config?.apiKeys).toEqual({});
+    expect(config?.credentialsDecryptFailed).toBeUndefined();
+  });
+});
+
+describe('loadConfig — env branch omits the Settings-only fields', () => {
+  it('returns none of them, even when the stored file carries them', async () => {
+    vi.stubEnv('VITE_LLM_PROVIDER', 'openai');
+    vi.stubEnv('VITE_LLM_MODEL', 'gpt-4o');
+    vi.stubEnv('VITE_LLM_API_KEY', 'env-key');
+    const loadConfigIpc = stubFileConfig({
+      provider: 'openai',
+      customInstructions: 'ignored',
+      audioCustomInstructions: 'ignored',
+      outputMode: 'source',
+      frontmatter: { enabled: true },
+    });
+
+    const config = await loadConfig();
+
+    expect(loadConfigIpc).not.toHaveBeenCalled();
+    // Omitted outright, not present-and-undefined: the env object is the same
+    // shape it had before these fields existed.
+    expect(Object.keys(config ?? {})).not.toContain('customInstructions');
+    expect(Object.keys(config ?? {})).not.toContain('audioCustomInstructions');
+    expect(Object.keys(config ?? {})).not.toContain('outputMode');
+    expect(Object.keys(config ?? {})).not.toContain('frontmatter');
+  });
+});
+
+describe('loadConfig — no usable config', () => {
+  it('provider defaults carry none of the four fields', async () => {
+    stubFileConfig(null);
+
+    const config = await loadConfig();
+
+    expect(config?.provider).toBe('openai');
+    expect(config?.customInstructions).toBeUndefined();
+    expect(config?.audioCustomInstructions).toBeUndefined();
+    expect(config?.outputMode).toBeUndefined();
+    expect(config?.frontmatter).toBeUndefined();
+  });
+
+  it('returns null (not defaults) when there is no electronAPI at all', async () => {
+    // The "no config to read" signal: App keeps config null and ConfigPanel
+    // seeds provider defaults itself, while a missing/corrupt FILE (the stub
+    // above) falls through to getDefaultConfig here. Neither shape carries
+    // any of the new fields.
+    vi.stubGlobal('window', {});
+
+    const config = await loadConfig();
+
+    expect(config).toBeNull();
+  });
+});

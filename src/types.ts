@@ -32,6 +32,46 @@ export interface AppConfig {
   audioModelsByProvider?: Record<string, string>;
   outputFolder?: string;
 
+  // Settings-only contract fields (no VITE_* env vars, exactly like
+  // outputFolder): every one is optional and ABSENT means today's behavior,
+  // so an existing config.json is valid with zero migration. They ride the
+  // wholesale spreads in electron/ipc/config.ts, and the renderer's save
+  // payload carries the loaded config first (ConfigPanel handleSave), so a
+  // field this app does not expose UI for yet still survives a Save.
+
+  /**
+   * Extra steering text for the vision/OCR prompt, appended to the system
+   * prompt as a trailing `## Additional instructions` section
+   * (src/utils/prompt.ts). Absent or blank = today's prompt verbatim; never
+   * sent to unlimited-ocr models, whose contract forbids extra prompt text.
+   */
+  customInstructions?: string;
+  /**
+   * Audio-side twin of `customInstructions` — transcription gets its own
+   * instructions and deliberately does NOT inherit the vision ones (they are
+   * two different models; there is no `||` fallback here or in the resolvers).
+   */
+  audioCustomInstructions?: string;
+  /**
+   * Where a converted `.md` lands. Absent or `'fixed'` = write into
+   * `outputFolder` (today's behavior); `'source'` writes next to each source
+   * file, which is also what an unset `outputFolder` already does.
+   */
+  outputMode?: 'fixed' | 'source';
+  /**
+   * Opt-in YAML frontmatter, composed at write time in the renderer
+   * (`buildFrontmatter`, src/utils/markdown.ts) — never inside llm.ts, so the
+   * abort-salvage write gets it too. `enabled` is the master switch and the
+   * three field flags choose `source` / `model` / `date`; absent = no
+   * frontmatter (today's behavior).
+   */
+  frontmatter?: {
+    enabled?: boolean;
+    source?: boolean;
+    model?: boolean;
+    date?: boolean;
+  };
+
   // Audio-side overrides. Every field is optional so config.json files saved
   // before audio could use a different provider than vision remain valid with
   // zero migration: when audioProvider is absent, audio inherits the vision

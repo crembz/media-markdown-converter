@@ -71,6 +71,17 @@ export async function loadConfig(): Promise<AppConfig | null> {
         modelsByProvider: fileConfig.modelsByProvider || {},
         audioModelsByProvider: fileConfig.audioModelsByProvider || {},
         outputFolder: fileConfig.outputFolder || '',
+        // Settings-only contract fields (see the doc comments in src/types.ts):
+        // there is no VITE_* env var for any of them, so — unlike outputFolder
+        // above, which has an env-free but string-typed default — they are
+        // handed back exactly as stored and the env branch omits them entirely.
+        // Absent stays undefined rather than ''/'fixed'/false: readers treat
+        // undefined as "today's behavior", and blanking here would turn
+        // "unset" into an explicit value the Settings UI could not clear.
+        customInstructions: fileConfig.customInstructions,
+        audioCustomInstructions: fileConfig.audioCustomInstructions,
+        outputMode: fileConfig.outputMode,
+        frontmatter: fileConfig.frontmatter,
         // Audio env vars are merged into the file branch (see the caveat
         // above). Unlike apiKey above, the audio env var wins over the file —
         // env is the documented override, and there is no stored encryption

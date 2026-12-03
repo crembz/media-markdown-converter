@@ -273,7 +273,20 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
     // and absent alike, so persisting '' would snapshot the inheritance into
     // an override and a later document-side change would no longer reach
     // audio. audioUseApiKey is config file/env only — read and handed back.
+    //
+    // The payload starts from the LOADED config, not from an empty object:
+    // AppConfig fields this form has no control for (outputMode, frontmatter,
+    // the custom-instruction fields, and anything added later) would otherwise
+    // evaporate from config.json on every Save, because the patches below only
+    // spell out what the two provider sections own. Every explicit field still
+    // comes after the spread, so nothing this form edits changed behavior.
+    // credentialsDecryptFailed is the single field deliberately stripped back
+    // out — a transient main → renderer signal, never config state (see
+    // src/types.ts); save-config also drops it before writing.
+    const carried: Partial<AppConfig> = config ? { ...config } : {};
+    delete carried.credentialsDecryptFailed;
     onSave({
+      ...carried,
       ...docRecall.toPatch(),
       audioProvider: audioProvider !== AUDIO_SAME ? audioProvider : undefined,
       ...audioRecall.toPatch(),
