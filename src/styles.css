@@ -12,6 +12,10 @@
    down have now been migrated too (PLAN.md C4). Alpha and shadow cases use
    color-mix() over tokens as the one mechanism (Electron 45/Chromium). */
 :root {
+  /* Native widgets (checkboxes, <select> popups, the audio player, form
+     validation bubbles, scrollbars) paint dark to match instead of the light
+     system default (PLAN.md D1). */
+  color-scheme: dark;
   /* Surfaces */
   --bg: #1e1e2e; /* base — app background */
   --chrome: #181825; /* mantle — top bar, status bar, modal base */
@@ -24,13 +28,21 @@
   /* Text */
   --text: #cdd6f4;
   --text-muted: #a6adc8;
-  --text-faint: #6c7086; /* overlay1 — tertiary readouts (token usage) */
+  --text-faint: #9399b2; /* overlay2 — tertiary readouts (token usage). Was
+                             overlay1 #6c7086 at 3.4:1 on --bg; overlay2 is
+                             5.8:1 on --bg and 6.2:1 on --chrome. It is NOT
+                             valid as text on --surface (only 4.5:1), so
+                             input/textarea text stays --text. */
   --on-accent: #1e1e2e; /* text drawn on filled --accent / --error surfaces */
   /* Signals */
   --accent: #89b4fa;
   --accent-hover: #74c7ec; /* sapphire — no canonical darker blue exists in
                               Mocha; sapphire is the canonical neighbour used
                               as the accent hover shade */
+  /* One focus outline for every interactive element (see the :focus-visible
+     rule). The accent is 5.97:1 against the lightest surface (--surface),
+     comfortably over the 3:1 non-text contrast minimum. */
+  --focus-ring: var(--accent);
   --error: #f38ba8;
   --error-hover: color-mix(in srgb, var(--error) 85%, #11111b); /* crust mix —
                               palette has no canonical darker red */
@@ -41,6 +53,15 @@
   --shadow-color: color-mix(in srgb, #000 50%, transparent); /* modal shadows; geometry stays per-rule */
 }
 
+
+/* One focus ring for every interactive element (PLAN.md D1) — replaces the
+   old rules that were scoped to individual components, and suppresses
+   Chromium's default ring everywhere. Keyboard focus on any button, link,
+   input, select, textarea, or audio player draws the same accent outline. */
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
 
 body {
   background-color: var(--bg);
@@ -282,16 +303,17 @@ textarea {
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 0.6rem 0.85rem;
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
-  outline: none;
+  transition: border-color 0.2s ease;
   width: 100%;
 }
 
+/* Focus indication is the global :focus-visible ring; the border just tints
+   to match. (The old 3px box-shadow glow is gone — it competed with the ring
+   and read as a second ring when tabbing.) */
 input:focus,
 select:focus,
 textarea:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 15%, transparent);
 }
 
 input[aria-invalid='true'],
@@ -299,13 +321,10 @@ select[aria-invalid='true'] {
   border-color: var(--error);
 }
 
-input[aria-invalid='true']:focus {
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--error) 15%, transparent);
-}
-
 input::placeholder,
 textarea::placeholder {
-  color: color-mix(in srgb, var(--text-muted) 55%, transparent);
+  /* 85% (was 55%, 2.8:1) — worst case 4.55:1 on --surface, ≥5.7:1 elsewhere */
+  color: color-mix(in srgb, var(--text-muted) 85%, transparent);
 }
 
 input:disabled,
@@ -396,17 +415,6 @@ input[type='file'] {
   overflow: auto;
   box-shadow: 0 24px 80px var(--shadow-color);
   animation: slideUp 0.25s ease;
-}
-
-@keyframes slideUp {
-  from {
-    opacity: 0;
-    transform: translateY(20px) scale(0.96);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
 }
 
 ::-webkit-scrollbar {
@@ -609,6 +617,8 @@ input[type='file'] {
 .markdown-editor__copy {
   font-size: 0.8rem;
   padding: 0.35rem 0.75rem;
+  /* minimum touch/pointer target (PLAN.md D1) */
+  min-height: 28px;
 }
 
 .markdown-editor__input {
@@ -623,12 +633,12 @@ input[type='file'] {
   font-size: 0.9rem;
   line-height: 1.6;
   resize: none;
-  outline: none;
   overflow: auto;
 }
 
 .markdown-editor__input::placeholder {
-  color: color-mix(in srgb, var(--text-muted) 55%, transparent);
+  /* 85% (was 55%, 2.8:1) — worst case 4.55:1 on --surface, ≥5.7:1 elsewhere */
+  color: color-mix(in srgb, var(--text-muted) 85%, transparent);
 }
 
 .markdown-editor__input:disabled {
@@ -873,14 +883,13 @@ input[type='file'] {
   flex-wrap: wrap;
 }
 
-.conflict-dialog__actions .btn-secondary {
-  flex: 1;
-  min-width: 120px;
-}
-
+/* nowrap (PLAN.md D1): the labels ("Rename & process", "Overwrite existing")
+   wrapped to two lines at the default flex sizing. */
+.conflict-dialog__actions .btn-secondary,
 .conflict-dialog__actions .btn-primary {
   flex: 1;
   min-width: 120px;
+  white-space: nowrap;
 }
 
 .main-panel__split {
@@ -951,6 +960,16 @@ input[type='file'] {
   font-size: 0.8rem;
   padding: 0.35rem 0.75rem;
   flex-shrink: 0;
+  /* minimum touch/pointer target (PLAN.md D1) */
+  min-height: 28px;
+}
+
+/* Cross-file override, deliberately here because PLAN.md D1 may touch only
+   this file: the Raw ⇄ Preview toggle buttons (styled in the component-owned
+   styles.preview.css) measured ~24 px tall. styles.preview.css sets no
+   min-height, so this adds to it rather than competing. */
+.live-output-panel__mode-toggle-btn {
+  min-height: 28px;
 }
 
 .live-output-panel__progress {
@@ -976,13 +995,13 @@ input[type='file'] {
   font-size: 0.85rem;
   line-height: 1.6;
   resize: none;
-  outline: none;
   overflow: auto;
   min-height: 0;
 }
 
 .live-output-panel__output::placeholder {
-  color: color-mix(in srgb, var(--text-muted) 55%, transparent);
+  /* 85% (was 55%, 2.8:1) — worst case 4.55:1 on --surface, ≥5.7:1 elsewhere */
+  color: color-mix(in srgb, var(--text-muted) 85%, transparent);
 }
 
 .live-output-panel__output:read-only {
@@ -1113,7 +1132,6 @@ input[type='file'] {
     color: var(--text);
     padding: 8px 12px;
     font-size: 0.9rem;
-    outline: none;
     transition: border-color 0.15s;
   }
 
@@ -1399,7 +1417,7 @@ input[type='file'] {
      phases); the bar mirrors .live-output-panel__progress (fill width is set
      inline from the payload — size only — every color stays here). The
      buttons reuse .btn-test / .btn-fetch, so :disabled comes with them; the
-     focus-visible rule below just makes their ring explicit and tokened. */
+     global :focus-visible ring in this file covers their focus styling. */
   .config-updates {
     display: flex;
     flex-direction: column;
@@ -1444,8 +1462,43 @@ input[type='file'] {
     transition: width 0.3s ease;
   }
 
-  .config-updates .btn-test:focus-visible,
-  .config-updates .btn-fetch:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
+/* ── Reduced motion (PLAN.md D1) ──────────────────────────────────────────
+   Explicit per-rule overrides — no !important, and no blanket
+   "everything to none" kill: colour-only transitions (hover tints, progress
+   widths) are not motion and stay as-is. Lives at the end of the file so
+   each override matches its base rule's specificity and wins on order. */
+@media (prefers-reduced-motion: reduce) {
+  /* the run spinner stops (a static arc still reads as "busy") */
+  .status-bar__spinner {
+    animation: none;
   }
+
+  /* the running-row badge stops pulsing; it stays solid --accent */
+  .batch-file__badge--running {
+    animation: none;
+  }
+
+  /* dialogs appear in place instead of fading/sliding in */
+  .overlay {
+    animation: none;
+  }
+
+  .modal {
+    animation: none;
+  }
+
+  /* the dropzone keeps its hover/active border and background feedback,
+     it just stops moving */
+  .dropzone:hover {
+    transform: none;
+  }
+
+  .dropzone--active {
+    transform: none;
+  }
+
+  .dropzone:hover .dropzone__icon {
+    transform: none;
+  }
+}
+
