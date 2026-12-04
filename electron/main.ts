@@ -346,6 +346,14 @@ function watchFolderConfigured(): boolean {
  * time. Dev and unpacked runs have no such file, so the whole thing is skipped
  * there and wrapped in try/catch regardless — a broken update channel must
  * never take startup down with it.
+ *
+ * Requirement this exposes: for the Linux check to ever succeed, the CI
+ * release must upload electron-builder's `latest-linux.yml` channel file
+ * alongside the installer artifacts (the `package` job in
+ * `.github/workflows/build.yml` currently uploads only dmg/zip/exe/AppImage/
+ * deb, so GitHubProvider.getLatestVersion 404s with
+ * ERR_UPDATER_CHANNEL_FILE_NOT_FOUND on every launch). Until it does, this
+ * path must fail quietly — see the error handling below.
  */
 async function setupAutoUpdater(): Promise<void> {
   if (isDev || !app.isPackaged) return;
@@ -355,6 +363,19 @@ async function setupAutoUpdater(): Promise<void> {
   }
   try {
     const { autoUpdater } = await import('electron-updater');
+    // electron-updater's default logger IS the global console, and it
+    // registers its own 'error' listener that prints the FULL error stack.
+    // Silence it; the single-line handler below replaces that dump.
+    autoUpdater.logger = null;
+    // A failed check must be ONE line, not a stack into the user's stderr:
+    // electron-updater emits 'error' (and rejects checkForUpdates()) when the
+    // channel file is missing or unreachable.
+    autoUpdater.on('error', (error: unknown) => {
+      const err = error as { code?: string; message?: string };
+      console.warn(
+        `autoUpdater: update check failed (${err?.code || err?.message || 'unknown error'}) — the GitHub release may not publish the linux channel file (latest-linux.yml)`,
+      );
+    });
     // autoDownload and autoInstallOnAppQuit stay on (the defaults): the
     // download is silent, the user only gets asked about the restart.
     autoUpdater.on('update-downloaded', (info) => {
@@ -380,7 +401,12 @@ async function setupAutoUpdater(): Promise<void> {
         console.warn('Failed to prompt for update install:', error);
       });
     });
-    await autoUpdater.checkForUpdates();
+    // checkForUpdates() returns a promise; when the check fails it emits
+    // 'error' AND rejects. The 'error' listener above owns reporting; the
+    // awaited catch here is a belt-and-braces guard so a rejected check is
+    // never unhandled (Electron surfaces those as stderr stacks, and third-
+    // party process 'unhandledRejection' handlers would fire on it).
+    await autoUpdater.checkForUpdates().catch(() => {});
   } catch (error) {
     console.warn('Auto-update unavailable; continuing without it:', error);
   }
