@@ -65,6 +65,11 @@ mac:
 linux:
   icon: build/icon.png
   category: Utility
+  # Matches package.json `desktopName`, which Electron reads as app_id /
+  # WM_CLASS: the .desktop filename and StartupWMClass then agree with the
+  # class the running window actually reports, so DEs link taskbar windows to
+  # this entry (and to its MimeType associations).
+  syncDesktopName: true
   target:
     - AppImage
     - deb
