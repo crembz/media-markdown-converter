@@ -23,6 +23,7 @@
     "test:watch": "vitest",
     "e2e:build": "tsc && vite build",
     "test:e2e": "playwright test --config e2e/playwright.config.mjs",
+    "ui:shots": "node e2e/ui-shots.mjs",
     "lint": "eslint .",
     "preview": "vite preview"
   },

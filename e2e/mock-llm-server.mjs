@@ -19,6 +19,13 @@
 // Authorization/Content-Type POST triggers a preflight — every response
 // carries permissive CORS headers and OPTIONS answers 204.
 //
+// Chunk pacing (lane D0): the env var MMC_MOCK_CHUNK_DELAY_MS inserts a delay
+// between streamed SSE deltas (and before the audio response) so the UI
+// screenshot harness can catch mid-stream states. Default 0 = as fast as
+// possible, i.e. exactly the historical behaviour the smoke spec relies on.
+// startMockLlmServer() additionally accepts { documents, audioText } to serve
+// richer round-robin markdown; defaults keep the smoke spec byte-identical.
+//
 // Run standalone for manual debugging: `node e2e/mock-llm-server.mjs [port]`
 // (port 0 → ephemeral, prints the bound URL). One line per request on stdout.
 
@@ -30,6 +37,25 @@ export const MOCK_TEXT = '# Mock transcription';
 // Sent as two SSE delta chunks so the test exercises the streaming loop
 // (concatenation must still equal MOCK_TEXT exactly).
 const MOCK_CHUNKS = ['# Mock', ' transcription'];
+
+// Read per request so standalone runs and in-process callers both honour it.
+function chunkDelayMs() {
+  const raw = Number(process.env.MMC_MOCK_CHUNK_DELAY_MS ?? '0');
+  return Number.isFinite(raw) && raw > 0 ? raw : 0;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Word-group chunking for caller-supplied documents (3 words per delta —
+// small enough that the live panel visibly grows between screenshots).
+// The built-in MOCK_TEXT keeps its exact two-chunk split.
+function piecesFor(text) {
+  if (text === MOCK_TEXT) return MOCK_CHUNKS;
+  const words = text.match(/\S+\s*/g) ?? [];
+  const groups = [];
+  for (let i = 0; i < words.length; i += 3) groups.push(words.slice(i, i + 3).join(''));
+  return groups.length > 0 ? groups : [text];
+}
 
 function log(...parts) {
   console.log(`[mock-llm ${new Date().toISOString()}]`, ...parts);
@@ -75,7 +101,7 @@ function readBody(req) {
   });
 }
 
-async function handleChatCompletions(req, res) {
+async function handleChatCompletions(req, res, doc) {
   let body;
   try {
     body = JSON.parse(await readBody(req) || '{}');
@@ -85,6 +111,7 @@ async function handleChatCompletions(req, res) {
   }
   const model = body.model || MOCK_MODEL;
   const includeUsage = body.stream_options?.include_usage === true;
+  const delay = chunkDelayMs();
 
   if (body.stream) {
     res.writeHead(200, {
@@ -93,13 +120,14 @@ async function handleChatCompletions(req, res) {
       Connection: 'keep-alive',
       ...corsHeaders(),
     });
-    // Role delta, then the content split across MOCK_CHUNKS, then the stop
-    // delta — matching what the OpenAI SDK's SSE parser expects.
+    // Role delta, then the content split across the document's chunks, then
+    // the stop delta — matching what the OpenAI SDK's SSE parser expects.
     res.write(`data: ${JSON.stringify(chunkPayload(model, { role: 'assistant', content: '' }, null))}\n\n`);
-    for (const piece of MOCK_CHUNKS) {
+    for (const piece of piecesFor(doc)) {
       res.write(`data: ${JSON.stringify(chunkPayload(model, { content: piece }, null))}\n\n`);
-      // Tiny gap so deltas actually arrive as separate reads.
-      await new Promise((r) => setTimeout(r, 20));
+      // Tiny gap so deltas actually arrive as separate reads; MMC_MOCK_CHUNK_DELAY_MS
+      // stretches it so the screenshot harness can catch mid-stream states.
+      await sleep(delay > 0 ? delay : 20);
     }
     res.write(`data: ${JSON.stringify(chunkPayload(model, {}, 'stop'))}\n\n`);
     // The final empty-choices usage chunk rides only when requested
@@ -135,7 +163,10 @@ async function handleChatCompletions(req, res) {
   log(`POST ${req.url} -> 200 JSON model=${model}`);
 }
 
-function createMockServer(counters) {
+const DEFAULT_OPTIONS = { documents: [MOCK_TEXT], audioText: MOCK_TEXT };
+
+function createMockServer(counters, options = DEFAULT_OPTIONS) {
+  const { documents, audioText } = { ...DEFAULT_OPTIONS, ...options };
   return http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const path = url.pathname;
@@ -157,8 +188,9 @@ function createMockServer(counters) {
     }
 
     if (req.method === 'POST' && path.endsWith('/chat/completions')) {
+      const doc = documents[counters.chat % documents.length];
       counters.chat += 1;
-      void handleChatCompletions(req, res).catch((err) => {
+      void handleChatCompletions(req, res, doc).catch((err) => {
         log(`POST ${path} -> 500 ${err.message}`);
         if (!res.headersSent) sendJson(res, 500, { error: { message: String(err?.message ?? err) } });
         else res.end();
@@ -167,9 +199,14 @@ function createMockServer(counters) {
     }
 
     if (req.method === 'POST' && path.endsWith('/audio/transcriptions')) {
-      // Consume the multipart body so the socket closes cleanly.
-      void readBody(req).catch(() => {});
-      sendJson(res, 200, { text: MOCK_TEXT });
+      // Consume the multipart body so the socket closes cleanly; the chunk
+      // delay doubles as the audio-response delay (0 = immediate, as before).
+      const delay = chunkDelayMs();
+      void (async () => {
+        try { await readBody(req); } catch { /* body already gone */ }
+        if (delay > 0) await sleep(delay);
+        sendJson(res, 200, { text: audioText });
+      })();
       log(`POST ${path} -> 200 text`);
       return;
     }
@@ -179,10 +216,14 @@ function createMockServer(counters) {
   });
 }
 
-/** Starts the mock on an ephemeral port. Returns { url, port, close(), chatRequests() }. */
-export function startMockLlmServer() {
+/**
+ * Starts the mock on an ephemeral port. Returns { url, port, close(), chatRequests() }.
+ * Options: { documents: string[] } served round-robin by /chat/completions
+ * (default: the single MOCK_TEXT) and { audioText } for transcriptions.
+ */
+export function startMockLlmServer(options) {
   const counters = { chat: 0 };
-  const server = createMockServer(counters);
+  const server = createMockServer(counters, options);
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', () => {

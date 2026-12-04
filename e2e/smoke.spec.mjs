@@ -78,7 +78,10 @@ test('open-with png → Convert → mock markdown written to output folder', asy
     // dist-electron/main.js), then the png to exercise open-with, then
     // Chromium switches — main.ts's openFilesFromArgv drops anything
     // starting with '-', so the switches can't be mistaken for documents.
-    args: [repoRoot, state.pngPath, '--no-sandbox', `--user-data-dir=${path.join(state.tmp, 'userdata')}`],
+    // --ozone-platform=headless (lane D0 / B4): renders without an X or
+    // Wayland display. Do NOT add --screen-info: it SIGTRAP-crashes
+    // Electron 45.6.
+    args: [repoRoot, state.pngPath, '--no-sandbox', '--ozone-platform=headless', `--user-data-dir=${path.join(state.tmp, 'userdata')}`],
     cwd: repoRoot,
     // NODE_ENV must NOT be 'development': that's main.ts's isDev switch
     // (dev-server URL + openDevTools). Production loads dist/index.html and
@@ -87,6 +90,9 @@ test('open-with png → Convert → mock markdown written to output folder', asy
     timeout: 60_000,
   });
   const window = await state.app.firstWindow({ timeout: 60_000 });
+  // The headless ozone platform reports a 1×1 screen, so the window comes up
+  // 1×1 — pin the renderer viewport so visibility checks see a real layout.
+  await window.setViewportSize({ width: 1200, height: 800 });
   console.log(`[e2e] electron launched + first window in ${((Date.now() - launchStart) / 1000).toFixed(1)}s`);
 
   // Forward main/renderer console (ELECTRON_ENABLE_LOGGING) for failure logs.
