@@ -1,5 +1,12 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import type { AppConfig, ConversionHistoryEntry, ElectronAPI } from '../src/types';
+import type {
+  AppConfig,
+  ConversionHistoryEntry,
+  ElectronAPI,
+  UpdateCheckResult,
+  UpdateStatusEvent,
+  UpdaterInfo,
+} from '../src/types';
 
 // Both shapes are declared once in src/types.ts; re-exported here so anything
 // importing them from the preload entry point still resolves.
@@ -121,6 +128,33 @@ const electronAPI: ElectronAPI = {
 
   appendHistory: async (entry: ConversionHistoryEntry): Promise<void> => {
     return ipcRenderer.invoke('append-history', entry);
+  },
+
+  // Updater surface (electron/ipc/updater.ts). Channel names are the frozen
+  // wire protocol; onUpdateStatus wraps the listener exactly like
+  // onWindowStateChanged so the raw IpcRendererEvent never crosses the
+  // bridge — startup checks push before Settings mounts, so subscriptions
+  // register at preload time like the other pushes.
+  updaterInfo: async (): Promise<UpdaterInfo> => {
+    return ipcRenderer.invoke('updater-info');
+  },
+
+  checkForUpdates: async (): Promise<UpdateCheckResult> => {
+    return ipcRenderer.invoke('updater-check');
+  },
+
+  installUpdate: async (): Promise<void> => {
+    return ipcRenderer.invoke('updater-install');
+  },
+
+  onUpdateStatus: (callback: (event: UpdateStatusEvent) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, event: UpdateStatusEvent) => {
+      callback(event);
+    };
+    ipcRenderer.on('update-status', listener);
+    return () => {
+      ipcRenderer.removeListener('update-status', listener);
+    };
   },
 };
 

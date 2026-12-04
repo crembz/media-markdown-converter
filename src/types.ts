@@ -156,6 +156,37 @@ export interface BatchFile {
   fileType: MediaFileType;
 }
 
+// ── Updater (electron/ipc/updater.ts ↔ preload ↔ Settings) ─────────────────
+// Snapshot for updaterInfo(). `supported` is false in dev/unpackaged runs,
+// where electron-updater has no `app-update.yml` and therefore no update
+// channel at all — the Settings UI disables the check button on it.
+export interface UpdaterInfo {
+  supported: boolean;
+  /** app.getVersion() — the running build's version from package.json. */
+  currentVersion: string;
+  /** Set once an update download has completed, before it is installed. */
+  downloadedVersion: string | null;
+}
+
+/** Terminal result of one explicit checkForUpdates() (Settings button). */
+export type UpdateCheckResult =
+  | { status: 'unsupported'; currentVersion: string }
+  | { status: 'up-to-date'; currentVersion: string }
+  /** An update was found and its silent download has started (progress
+   *  arrives via onUpdateStatus until a downloaded phase ends it). */
+  | { status: 'available'; version: string }
+  | { status: 'error'; message: string };
+
+/** Push payload of the `update-status` channel (main → renderer). Emitted
+ *  for BOTH startup and manual checks; the Settings panel renders it. */
+export type UpdateStatusEvent =
+  | { phase: 'checking' }
+  | { phase: 'available'; version: string }
+  | { phase: 'progress'; percent: number; transferred: number; total: number }
+  | { phase: 'downloaded'; version: string }
+  | { phase: 'not-available'; currentVersion: string }
+  | { phase: 'error'; message: string };
+
 // The contract electron/preload.ts implements and the renderer consumes via
 // window.electronAPI. Deliberately free of Electron's own types so the CLI
 // build — which type-checks the renderer's declarations but never imports
@@ -240,4 +271,27 @@ export interface ElectronAPI {
    * history failure must never fail the job it describes.
    */
   appendHistory(entry: ConversionHistoryEntry): Promise<void>;
+
+  // ── Updater ──────────────────────────────────────────────────────────────
+  // Channel names with electron/ipc/updater.ts are the wire protocol,
+  // byte-frozen like the rest of this surface:
+  //   updater-info    invoke          → UpdaterInfo
+  //   updater-check   invoke          → UpdateCheckResult (explicit check;
+  //                                     resolves only after the network
+  //                                     check settles)
+  //   updater-install invoke          → void (quitAndInstall; only valid
+  //                                     after a 'downloaded' phase)
+  //   update-status   send (main)     → UpdateStatusEvent (forwarded)
+
+  /** Snapshot of the update channel for the Settings UI (never rejects). */
+  updaterInfo(): Promise<UpdaterInfo>;
+  /** User-initiated check from Settings; concurrent calls return the same
+   *  in-flight promise. On 'available' the silent download has started. */
+  checkForUpdates(): Promise<UpdateCheckResult>;
+  /** Install the downloaded update (restarts the app). Rejects if nothing
+   *  was downloaded — callers surface the message. */
+  installUpdate(): Promise<void>;
+  /** Subscribe to `update-status` pushes (startup AND manual checks).
+   *  Returns the unsubscribe. */
+  onUpdateStatus(callback: (event: UpdateStatusEvent) => void): () => void;
 }
