@@ -53,12 +53,21 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: media-markdown-converter-${{ matrix.os }}
+          # The channel files (latest.yml / latest-mac.yml / latest-linux.yml)
+          # MUST ship with the installers or electron-updater's
+          # GitHubProvider.getLatestVersion 404s (ERR_UPDATER_CHANNEL_FILE_NOT_FOUND)
+          # and no packaged client can ever see an update. Listed by name rather
+          # than dist/*.yml so builder-debug.yml stays out of the release.
           path: |
             dist/*.dmg
             dist/*.zip
             dist/*.exe
             dist/*.AppImage
             dist/*.deb
+            dist/latest.yml
+            dist/latest-mac.yml
+            dist/latest-linux.yml
+            dist/*.blockmap
           if-no-files-found: ignore
 
   # Publishes a public GitHub Release with the built installers once every
