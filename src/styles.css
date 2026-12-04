@@ -750,16 +750,30 @@ input[type='file'] {
   min-height: 0;
 }
 
+/* Rows are <button type="button"> (PLAN.md D2): undo the global button
+   chrome and the UA defaults so the rows stay pixel-identical to the old
+   <div onClick>s — full width, left-aligned text, and inherited font,
+   colour and line-height (buttons get line-height:normal from the UA,
+   which would shrink the rows). D1's global :focus-visible ring applies
+   to them as-is. flex-wrap plus .batch-file__error's full width below
+   puts a failure's error text on a second line without touching any
+   other row's layout. */
 .batch-file {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  width: 100%;
   padding: 0.75rem 1rem;
   background-color: var(--bg-sunken);
   border-radius: 6px;
   cursor: pointer;
   transition: background-color 0.15s, border-color 0.15s;
   border: 1px solid transparent;
+  text-align: left;
+  font-family: inherit;
+  line-height: inherit;
+  color: inherit;
 }
 
 .batch-file:hover {
@@ -840,6 +854,18 @@ input[type='file'] {
   font-size: 0.8rem;
   color: var(--text-muted);
   flex-shrink: 0;
+}
+
+/* Failed rows show their reason as visible text (PLAN.md D2) — the badge's
+   title tooltip is no longer the only carrier. Full width inside the row's
+   flex-wrap forces a second line; rows without an error render no node. */
+.batch-file__error {
+  display: block;
+  width: 100%;
+  margin-top: 0.35rem;
+  font-size: 0.75rem;
+  color: var(--error);
+  overflow-wrap: anywhere;
 }
 
 .conflict-dialog__title {

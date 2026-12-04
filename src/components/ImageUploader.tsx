@@ -238,9 +238,17 @@ export default function ImageUploader({ onImageSelect, onPdfSelect, onAudioSelec
 
   return (
     <div className="image-uploader">
+      {/* role="button" (PLAN.md D2): react-dropzone's default root props are
+          role="presentation" + tabIndex=0 — a focusable element with no role,
+          announced as nothing by screen readers. The name comes from the
+          content below. Enter/Space already open the picker: react-dropzone's
+          built-in root onKeyDown fires open() on those keys when the event
+          target is the root, so no custom handler is wired (adding one would
+          double-invoke open()). "Browse Files" below stays the redundant
+          keyboard path. */}
       <div
         className={`dropzone ${isDragActive ? 'dropzone--active' : ''} ${isLoading ? 'dropzone--loading' : ''}`}
-        {...getRootProps()}
+        {...getRootProps({ role: 'button' })}
       >
         <input {...getInputProps()} />
 

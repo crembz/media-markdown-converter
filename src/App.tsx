@@ -1289,20 +1289,24 @@ export default function App() {
           <button className="btn-secondary" onClick={() => setShowConfig(true)}>
             Settings
           </button>
+          {/* Accessible names (PLAN.md D2): the caption buttons contain only a
+              decorative SVG, so without these a screen reader announces
+              "button" three times in a row. The maximize label follows the
+              tracked maximized state; D8 may retire this whole cluster. */}
           {!isMac && (
             <div className="window-controls">
-              <button className="window-controls__btn window-controls__btn--minimize" onClick={() => window.electronAPI.minimizeWindow()}>
-                <svg width="12" height="12" viewBox="0 0 12 12"><line x1="2" y1="6" x2="10" y2="6" stroke="currentColor" strokeWidth="1.5"/></svg>
+              <button className="window-controls__btn window-controls__btn--minimize" aria-label="Minimize" onClick={() => window.electronAPI.minimizeWindow()}>
+                <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><line x1="2" y1="6" x2="10" y2="6" stroke="currentColor" strokeWidth="1.5"/></svg>
               </button>
-              <button className="window-controls__btn window-controls__btn--maximize" onClick={() => window.electronAPI.maximizeWindow()}>
+              <button className="window-controls__btn window-controls__btn--maximize" aria-label={isMaximized ? 'Restore' : 'Maximize'} onClick={() => window.electronAPI.maximizeWindow()}>
                 {isMaximized ? (
-                  <svg width="12" height="12" viewBox="0 0 12 12"><rect x="3" y="3" width="7" height="7" fill="none" stroke="currentColor" strokeWidth="1.5"/><line x1="3" y1="7" x2="9" y2="7" stroke="currentColor" strokeWidth="1.5"/><line x1="9" y1="3" x2="9" y2="7" stroke="currentColor" strokeWidth="1.5"/></svg>
+                  <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="3" y="3" width="7" height="7" fill="none" stroke="currentColor" strokeWidth="1.5"/><line x1="3" y1="7" x2="9" y2="7" stroke="currentColor" strokeWidth="1.5"/><line x1="9" y1="3" x2="9" y2="7" stroke="currentColor" strokeWidth="1.5"/></svg>
                 ) : (
-                  <svg width="12" height="12" viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="8" fill="none" stroke="currentColor" strokeWidth="1.5"/></svg>
+                  <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="2" width="8" height="8" fill="none" stroke="currentColor" strokeWidth="1.5"/></svg>
                 )}
               </button>
-              <button className="window-controls__btn window-controls__btn--close" onClick={() => window.electronAPI.closeWindow()}>
-                <svg width="12" height="12" viewBox="0 0 12 12"><line x1="2" y1="2" x2="10" y2="10" stroke="currentColor" strokeWidth="1.5"/><line x1="10" y1="2" x2="2" y2="10" stroke="currentColor" strokeWidth="1.5"/></svg>
+              <button className="window-controls__btn window-controls__btn--close" aria-label="Close" onClick={() => window.electronAPI.closeWindow()}>
+                <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><line x1="2" y1="2" x2="10" y2="10" stroke="currentColor" strokeWidth="1.5"/><line x1="10" y1="2" x2="2" y2="10" stroke="currentColor" strokeWidth="1.5"/></svg>
               </button>
             </div>
           )}

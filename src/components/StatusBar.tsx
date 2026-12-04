@@ -233,7 +233,12 @@ function StatusBar({
 
   return (
     <div className="status-bar">
-      <span className={`status-text ${statusClass}`}>
+      {/* Live region (PLAN.md D2): a plain <span> announces nothing when a run
+          updates it. role="status" is a polite live region for the normal
+          status lines; the hard-error branch (the `error` prop — the run-level
+          failure, not a batch with failures inside it, which keeps its polite
+          summary) escalates to role="alert" so the failure interrupts. */}
+      <span className={`status-text ${statusClass}`} role={error ? 'alert' : 'status'}>
         {isProcessing && <Spinner />}
         {statusContent}
       </span>

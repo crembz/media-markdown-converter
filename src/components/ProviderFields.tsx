@@ -111,6 +111,16 @@ export default function ProviderFields(props: ProviderFieldsProps) {
   const [reveal, setReveal] = useState(false);
 
   const id = (field: string) => idPrefix + capitalize(field);
+  // Error-span ids (PLAN.md D2): each .error span gets a stable id and the
+  // field it describes references it via aria-describedby — but only while
+  // the span actually renders, so no dangling references. The model field can
+  // carry two descriptions (fetch failure + validation) and aria-describedby
+  // takes a space-separated list.
+  const errorId = (field: string) => `${id(field)}-error`;
+  const fetchErrorId = `${errorId('model')}-fetch`;
+  const modelDescribedBy = [fetchError ? fetchErrorId : '', errors.model ? errorId('model') : '']
+    .filter(Boolean)
+    .join(' ') || undefined;
 
   return (
     <>
@@ -121,6 +131,7 @@ export default function ProviderFields(props: ProviderFieldsProps) {
           value={provider}
           onChange={onProviderChange}
           aria-invalid={!!errors.provider}
+          aria-describedby={errors.provider ? errorId('provider') : undefined}
         >
           {sameOption && (
             <option value={sameOption.value}>{sameOption.label}</option>
@@ -139,7 +150,7 @@ export default function ProviderFields(props: ProviderFieldsProps) {
             </option>
           ))}
         </select>
-        {errors.provider && <span className="error">{errors.provider}</span>}
+        {errors.provider && <span className="error" id={errorId('provider')}>{errors.provider}</span>}
       </div>
 
       {supported === false ? (
@@ -170,6 +181,7 @@ export default function ProviderFields(props: ProviderFieldsProps) {
                 placeholder={placeholders.apiKey}
                 disabled={!!keyToggle && keyToggle.show && !keyToggle.checked}
                 aria-invalid={!!errors.apiKey}
+                aria-describedby={errors.apiKey ? errorId('apiKey') : undefined}
               />
               <button
                 type="button"
@@ -180,7 +192,7 @@ export default function ProviderFields(props: ProviderFieldsProps) {
                 {reveal ? 'Hide' : 'Show'}
               </button>
             </div>
-            {errors.apiKey && <span className="error">{errors.apiKey}</span>}
+            {errors.apiKey && <span className="error" id={errorId('apiKey')}>{errors.apiKey}</span>}
           </div>
 
           <div className="form-group">
@@ -198,6 +210,7 @@ export default function ProviderFields(props: ProviderFieldsProps) {
                     }
                   }}
                   aria-invalid={!!errors.model}
+                  aria-describedby={modelDescribedBy}
                 >
                   <option value="" disabled>
                     Select a model
@@ -223,6 +236,7 @@ export default function ProviderFields(props: ProviderFieldsProps) {
                   onChange={(e) => onFieldChange('model', e.target.value)}
                   placeholder={placeholders.model}
                   aria-invalid={!!errors.model}
+                  aria-describedby={modelDescribedBy}
                 />
               )}
               <button
@@ -237,13 +251,13 @@ export default function ProviderFields(props: ProviderFieldsProps) {
             </div>
             {fetchError && (
               <div className="fetch-error">
-                <span className="error">{fetchError}</span>
+                <span className="error" id={fetchErrorId}>{fetchError}</span>
                 <button type="button" className="btn-retry" onClick={onFetch}>
                   Retry
                 </button>
               </div>
             )}
-            {errors.model && <span className="error">{errors.model}</span>}
+            {errors.model && <span className="error" id={errorId('model')}>{errors.model}</span>}
             <span className="form-hint">{modelHint}</span>
           </div>
 
@@ -261,8 +275,9 @@ export default function ProviderFields(props: ProviderFieldsProps) {
               onChange={(e) => onFieldChange('baseUrl', e.target.value)}
               placeholder={placeholders.baseUrl}
               aria-invalid={!!errors.baseUrl}
+              aria-describedby={errors.baseUrl ? errorId('baseUrl') : undefined}
             />
-            {errors.baseUrl && <span className="error">{errors.baseUrl}</span>}
+            {errors.baseUrl && <span className="error" id={errorId('baseUrl')}>{errors.baseUrl}</span>}
           </div>
 
           {/* Explicit connection check with the credentials as typed. It runs

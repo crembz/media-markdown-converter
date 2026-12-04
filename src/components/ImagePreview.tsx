@@ -76,6 +76,24 @@ function ImagePreview({ source, filename, onReplace, currentPage = 0, onPageChan
     }
   }, [onPageChange, currentPage, source.count]);
 
+  // Left/Right arrows page while the preview container has focus (PLAN.md D2).
+  // Scoped to the container's own keydown, so it coexists with D6's planned
+  // window-level shortcuts and with typing in the (audio-less) toolbar area.
+  // Single-page previews leave the arrows to the browser's native scrolling.
+  const handleContainerKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (!isMultiPage) return;
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handlePrevPage();
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleNextPage();
+      }
+    },
+    [isMultiPage, handlePrevPage, handleNextPage],
+  );
+
   useEffect(() => {
     // A new source (different file) invalidates the previous file's pages.
     if (cacheOwnerRef.current !== source) {
@@ -176,9 +194,22 @@ function ImagePreview({ source, filename, onReplace, currentPage = 0, onPageChan
         </button>
       </div>
 
+      {/* Focusable so its arrow-key paging (and scrolling a zoomed page) is
+          reachable from the keyboard; the global :focus-visible ring draws on
+          it. role="group" + aria-label give it a name instead of an unnamed
+          tab stop. The audio branch above has no pages, so it stays out of
+          the tab order. */}
       <div
         ref={containerRef}
         className="image-preview__container"
+        tabIndex={0}
+        role="group"
+        aria-label={
+          isMultiPage
+            ? `Document preview, page ${currentPage + 1} of ${source.count}. Use Left and Right arrow keys to change page.`
+            : 'Document preview'
+        }
+        onKeyDown={handleContainerKeyDown}
       >
         {pageUri ? (
           <img
