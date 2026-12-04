@@ -67,12 +67,15 @@ Image/PDF Input
 │              │  (model ids naming "unlimited-ocr" get the bare "OCR:" prompt, no
 │              │   system message, and parseGroundedOcr post-processing)
 │              │  (streaming chunks → full text)
+│              │  (customInstructions appended as an
+│              │   "Additional instructions" section, except
+│              │   unlimited-ocr's bare-prompt contract)
 └──────┬───────┘
-       │
+       │ + optional buildFrontmatter() block (source/model/date)
        ▼
 ┌──────────────┐
-│ write-file IPC │  (save <source-basename>.md to output folder)
-└──────┬───────┘
+│ write-file IPC │  (save <source-basename>.md to the output folder, or — outputMode
+└──────┬───────┘   'source' — next to each source file; resolveOutTarget decides)
        ▼
    Markdown File
 ```
@@ -84,7 +87,10 @@ Audio file (.mp3/.wav/.m4a/.flac/.ogg/.webm/.aac)
     │
     ▼
 convertAudioToMarkdown()  — credentials via resolveAudioSettings, which may
-    │                       resolve to a *different provider* than vision
+    │                       resolve to a *different provider* than vision;
+    │                       audioCustomInstructions rides the same request
+    │                       (chat system prompt / multipart `prompt` / Gemini
+    │                       text part) including per-chunk split posts
     ├─ gemini ────────► streamGenerateContent with transcription system prompt (model guesses grouping)
     ├─ openai / openrouter ─► chat completions with input_audio part first;
     │       on "transcription model" rejection, retry dedicated /audio/transcriptions.
@@ -143,6 +149,10 @@ Caveat: with no saved `config.json` **and** no complete main `VITE_LLM_*` block,
 | `split-audio-file` | `filePath, chunkSeconds` | `{ dir, files }` | ffmpeg-split an on-disk file into sequential MP3 chunks (preferred form) |
 | `split-audio` | `audioBase64, chunkSeconds` | `{ dir, files }` | Same, for callers holding only bytes; stages base64 to a temp file first |
 | `cleanup-temp-dir` | `dirPath` | `void` | Remove a chunk temp dir; confined to this app's `mmc-audio-*` dirs under the system temp dir |
+| `take-initial-files` | none | `string[]` | Drain the OS open-file queue (argv / second-instance / `open-file`) — paths land in the batch without auto-convert |
+| `watch-folder` | `path` | `void` | Start/replace the single watch session (fs.watch, 750ms de-bounce, `isWatchableNewFile` filter, per-session dedupe) |
+| `unwatch-folder` | none | `void` | Close the watch session |
+| `append-history` | `entry` | `void` | Sanitized JSONL append to `<userData>/conversion-history.jsonl` (one line per converted/partial/failed job; skipped jobs are not logged) |
 
 All renderer-supplied paths pass `assertSafePath` (absolute, traversal-free) and, for reads/writes, `assertExtension` (known media types in, `.md` out).
 
@@ -156,6 +166,8 @@ All renderer-supplied paths pass `assertSafePath` (absolute, traversal-free) and
 | Channel | Payload | Description |
 |---|---|---|
 | `window-state-changed` | `{ maximized: boolean }` | Fired on maximize/unmaximize |
+| `open-files` | `string[]` | OS-opened media files pushed to the renderer; the send is a PEEK — the queue itself is drained only by the `take-initial-files` pull, so a reload can't lose files |
+| `folder-files` | `string[]` | De-bounced batch of new realpath'd files from the watch session |
 
 ## Component Hierarchy
 
@@ -182,12 +194,12 @@ App (state orchestrator)
 |---|---|---|
 | `App` | `src/App.tsx` | State orchestrator, shared batch/single conversion loop, conflict handling, stream-delta coalescing |
 | `TopBar` | `src/App.tsx` (inline) | Title, Settings button, custom window controls (non-macOS only) |
-| `ImageUploader` | `src/components/ImageUploader.tsx` | Drag-drop zone, file picker, PDF loading indicator, resize-on-upload via `utils/image` |
+| `ImageUploader` | `src/components/ImageUploader.tsx` | Drag-drop zone (files + folders via `getFilesFromEvent`/`directoryDrop`), clipboard paste (`pasteFiles`), file picker, PDF loading indicator, resize-on-upload via `utils/image` |
 | `ImagePreview` | `src/components/ImagePreview.tsx` | Image display, page navigation, zoom controls |
 | `BatchFileList` | `src/components/BatchFileList.tsx` | Memoized batch list, rendered once and placed into either layout |
-| `LiveOutputPanel` | `src/components/LiveOutputPanel.tsx` | Real-time streaming output during conversion, copy button, page progress |
-| `StatusBar` | `src/components/StatusBar.tsx` | Status text, active model, token usage/cost, Convert/Abort/Open Folder buttons, done/failed summary |
-| `ConfigPanel` | `src/components/ConfigPanel.tsx` | Modal with **Documents (vision)** and **Audio (transcription)** sections; audio provider select uses a `__same__` "inherit" sentinel; blank audio fields omitted when saving; per-provider recall maps on both sides |
+| `LiveOutputPanel` | `src/components/LiveOutputPanel.tsx` | Real-time streaming output, copy button (always raw), page progress, **Raw ⇄ Preview** toggle (react-markdown, no rehype-raw — model HTML renders as text; preview styles in `src/styles.preview.css`) |
+| `StatusBar` | `src/components/StatusBar.tsx` | Status text, active model, token usage + estimated cost (`estimateCost`, shown only when the model is priced), Convert/Abort/Open Folder, done/failed summary, **Watching \<folder\>** indicator + session Stop |
+| `ConfigPanel` | `src/components/ConfigPanel.tsx` | Modal with **Documents (vision)** and **Audio (transcription)** sections; audio provider select uses a `__same__` "inherit" sentinel; blank audio fields omitted when saving; per-provider recall maps on both sides; per-side **Test connection**; custom-instructions textareas; output-mode select (fixed / next-to-source); frontmatter enable+fields; watch-folder row. Save spreads the loaded config first so form-unowned fields survive. |
 | `ConflictDialog` | `src/App.tsx` (inline) | File conflict resolution: skip, overwrite, rename |
 
 ## LLM Provider Matrix
@@ -252,6 +264,13 @@ interface AppConfig {
   audioApiKeys?: Record<string, string>;   // per-audio-provider key recall
   audioBaseUrls?: Record<string, string>;  // per-audio-provider URL recall
   outputFolder?: string;       // set in Settings, not prompted at conversion time
+  watchFolder?: string;        // auto-convert trigger folder (Settings-owned); absent/blank = no watch
+  customInstructions?: string;       // appended as an "Additional instructions" section to the vision system prompt
+  audioCustomInstructions?: string;  // audio-side twin — does NOT inherit the vision one
+  outputMode?: 'fixed' | 'source';   // 'source' writes <basename>.md next to each source file (folder, when set, still wins)
+  frontmatter?: {                    // opt-in provenance block composed at write time (buildFrontmatter)
+    enabled?: boolean; source?: boolean; model?: boolean; date?: boolean;
+  };
 }
 ```
 
@@ -277,7 +296,7 @@ Config is stored at `<userData>/config.json` where `userData` is:
 - **macOS**: `~/Library/Application Support/media-markdown-converter/config.json`
 - **Linux**: `~/.config/media-markdown-converter/config.json`
 
-On disk the four credential fields (`apiKey`, `apiKeys`, `audioApiKey`, `audioApiKeys`) are base64 `safeStorage`-encrypted whenever OS-level encryption is available, each marked by a companion flag (`apiKeyEncrypted`, `apiKeysEncrypted`, `audioApiKeyEncrypted`, `audioApiKeysEncrypted`); otherwise they're plaintext. A decrypt failure at load throws from the IPC handler and `src/services/config.ts` falls back to defaults.
+On disk the four credential fields (`apiKey`, `apiKeys`, `audioApiKey`, `audioApiKeys`) are base64 `safeStorage`-encrypted whenever OS-level encryption is available, each marked by a companion flag (`apiKeyEncrypted`, `apiKeysEncrypted`, `audioApiKeyEncrypted`, `audioApiKeysEncrypted`); otherwise they're plaintext. A per-field decrypt failure is RESCUED in the `load-config` handler (`src/utils/decryptRescue.ts`): only that credential blanks, the rest of the config survives, and a transient `credentialsDecryptFailed: string[]` rides to the renderer (never persisted). A total load failure (corrupt JSON/missing file) still yields `null` → defaults. The ConfigPanel save payload spreads the loaded config first, so config fields the form doesn't own (instructions, outputMode, frontmatter, watchFolder, …) survive a save round-trip.
 
 ### useApiKey Field
 
@@ -306,7 +325,7 @@ Completely different setup: legacy pdfjs build, `Path2D`/`DOMMatrix` globals fro
 
 ### Stale Closure Prevention
 
-`handleConvert` reads `conflictStrategyRef` and `existingFilesRef` instead of state so the conflict-dialog buttons can't fire against a stale closure. `conflictStrategyRef` is a ref *only* — set synchronously by `handleConvertWithFolder`/the dialog handlers and reset explicitly (it previously mirrored state nothing ever wrote, silently keeping the previous run's strategy). `existingFilesRef` is kept current in an effect.
+`handleConvert` reads `conflictStrategyRef`, `existingFilesRef` and `batchFilesRef` instead of state so the conflict-dialog buttons and the watch-folder auto-run can't fire against a stale closure. `conflictStrategyRef` is a ref *only* — set synchronously by `handleConvertWithFolder`/the dialog handlers and reset explicitly (it previously mirrored state nothing ever wrote, silently keeping the previous run's strategy). `existingFilesRef`/`batchFilesRef` mirror state in an effect, and `batchFilesRef` is additionally updated synchronously by the OS-open merge before returning — so `handleConvert`/`runWithConflictCheck` read the batch that actually exists, not the one App has rendered.
 
 ### Promise.try Polyfill
 
@@ -324,7 +343,39 @@ Completely different setup: legacy pdfjs build, `Path2D`/`DOMMatrix` globals fro
 
 OpenRouter's synchronous `/audio/transcriptions` endpoint kills long single requests (documented 60s upstream timeout plus an observed client/connection-duration limit), so recordings over 5 minutes are split into sequential MP3 chunks (128kbps) by a bundled ffmpeg binary spawned in the **main** process, transcribed in order, and stitched with space-separated deltas. MP3 keeps each upload small; streaming via ffmpeg keeps memory flat regardless of length (the earlier Web-Audio-based splitter held whole recordings as PCM and crashed the renderer).
 
-`ffmpeg-static` resolves its binary to an `app.asar/...` path that `spawn()` can't execute (ENOTDIR — the kernel walks the asar *file* as a directory), so `electron/main.ts` rewrites the path to `app.asar.unpacked/` and `electron-builder.yml` unpacks `node_modules/ffmpeg-static/**`. The CLI has no bundled ffmpeg; long OpenRouter files stay unsplit there.
+`ffmpeg-static` resolves its binary to an `app.asar/...` path that `spawn()` can't execute (ENOTDIR — the kernel walks the asar *file* as a directory), so `electron/main.ts` rewrites the path to `app.asar.unpacked/` and `electron-builder.yml` unpacks `node_modules/ffmpeg-static/**`. The CLI does the same asar rewrite in `src/utils/ffmpegCli.ts` (`resolveFfmpegBinary` + `splitAudioToMp3Segments`) and runs its own `--chunk-seconds` split loop — no IPC — so long recordings chunk there too (temp dirs cleaned in `finally`).
+
+### OS Integration & Unattended Mode
+
+`requestSingleInstanceLock` at module scope: a second instance quits after its
+argv media paths are forwarded to the first, which focuses/restores its window.
+Opened files (initial argv, second-instance argv, macOS `open-file`) are
+extension-filtered (`READABLE_EXTENSIONS`), realpath'd and queued in main;
+`drainPendingOpenFiles()` is the only drain, exposed via `take-initial-files`
+while `open-files` pushes a PEEK of the same queue (a reload can re-pull, nothing
+is lost). The renderer merges paths into the batch (`src/utils/openFiles.ts`:
+replace-when-empty else append, de-dupe by path) — **no auto-convert** from
+open-with. `electron-builder.yml` advertises `fileAssociations` for the supported
+types and `publish: github` for the updater.
+
+The watch folder (`config.watchFolder`, set only in Settings) runs one main-side
+fs.watch session (`electron/ipc/system.ts`): new-file events are de-bounced
+750ms, filtered by the pure, unit-tested `isWatchableNewFile` (supported
+extension, not `.md`/hidden/`.part`/`.crdownload`), de-duped per session, and
+pushed as `folder-files`. App auto-runs them through the same
+`runWithConflictCheck` → `handleConvert` path scoped to the new indices,
+one run at a time (later arrivals queue); it requires an explicit `outputFolder`.
+Because watching implies unattended, `setupAutoUpdater` early-returns when a
+watchFolder is configured (guarded plaintext read of config.json; unreadable =
+treated as unset). Otherwise electron-updater is lazily required after ready
+(dev/no-`app-update.yml` = silent no-op, never crash) and prompts
+restart-to-install on `update-downloaded`.
+
+Window bounds + maximized flag persist to `<userData>/window-state.json`
+(debounced, saved only for un-maximized bounds, restored behind a
+`screen.getAllDisplays` sanity check; corrupt file = 1200x800 defaults).
+Each job outcome also appends a sanitized JSONL line to
+`<userData>/conversion-history.jsonl` (best-effort `.catch`, never fails a job).
 
 ### unlimited-ocr Special Case
 
@@ -337,3 +388,8 @@ The self-hosted `unlimited-ocr` model family is trained on exactly two bare task
 ### LLM SDK Browser Requirement
 
 Both `openai` and `@anthropic-ai/sdk` are instantiated in the renderer process (browser env). Both constructors must include `dangerouslyAllowBrowser: true` or they throw on startup. This is a security warning bypass — the SDKs are designed for Node.js but work in the browser with proper CORS and API key handling.
+
+## Testing
+
+- **Unit** (`npm test`, vitest, node env, glob `src/**/*.test.ts`): the pure leaves — path guards, outcomes, pool, pageSource, provider defaults/recall, decrypt rescue, markdown/frontmatter, out-target, directoryDrop/pasteFiles mappers, openFiles merge, fileKind, unlimited-ocr, and `llm.test.ts` which treats `src/services/llm.ts` as a black box (asserting outgoing request bodies).
+- **E2E** (`npm run test:e2e`, opt-in): `@playwright/test` `_electron.launch` of the **built** app (`e2e/global-setup.mjs` runs `tsc && vite build` when `dist/`/`dist-electron/` are stale) under a temp `--user-data-dir` with a seeded plaintext `config.json` pointing at `e2e/mock-llm-server.mjs` (OpenAI-compatible `/v1/models` + streaming `/v1/chat/completions` with `stream_options.include_usage`). The spec launches with a real PNG in argv (exercising the OS open-with queue), clicks Convert, and asserts the exact mock markdown in the output folder plus the converted badge and usage line. Needs a display; the seed config must use provider `openai-compatible`, since `createOpenAIClient` deliberately ignores `baseUrl` for plain `openai` and would hit the real API.
