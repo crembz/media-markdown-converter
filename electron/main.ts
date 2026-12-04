@@ -1,4 +1,4 @@
-import { app, BrowserWindow, screen, session, shell } from 'electron';
+import { app, BrowserWindow, Menu, screen, session, shell } from 'electron';
 import { extname, isAbsolute, join } from 'path';
 import { fileURLToPath } from 'url';
 import { readFileSync, writeFileSync } from 'fs';
@@ -6,6 +6,10 @@ import { readFileSync, writeFileSync } from 'fs';
 // IPC layer pulls in), so the OS-argument filter and the IPC read-guard can
 // never drift apart on which extensions the app actually opens.
 import { READABLE_EXTENSIONS } from '../src/utils/pathGuards';
+// Leaf module under src/ (same value-import precedent): the window background
+// must match the renderer's --bg token so a dark app never opens on Electron's
+// default #FFFFFF. theme.test.ts pins the two together.
+import { APP_BACKGROUND } from '../src/utils/theme';
 import { registerAudioIpc } from './ipc/audio';
 import { registerConfigIpc } from './ipc/config';
 import { registerFileIpc } from './ipc/files';
@@ -14,6 +18,10 @@ import { registerUpdaterIpc, startupUpdateCheck } from './ipc/updater';
 import { registerWindowIpc } from './ipc/window';
 
 const isDev = process.env.NODE_ENV === 'development';
+// macOS drives native chrome (frame, traffic lights, default menu with Edit
+// roles for copy/paste); Windows/Linux draw their own title bar and run with
+// no application menu.
+const isMac = process.platform === 'darwin';
 
 const userDataPath = app.getPath('userData');
 const configPath = join(userDataPath, 'config.json');
@@ -24,6 +32,13 @@ const historyPath = join(userDataPath, 'conversion-history.jsonl');
 
 const DEFAULT_WINDOW_WIDTH = 1200;
 const DEFAULT_WINDOW_HEIGHT = 800;
+// Hard floor for a resized window (PLAN.md D4): below this the two-pane
+// layout stops being usable rather than merely tight. A smaller saved
+// geometry still restores (see MIN_RESTORE_* — those guard against corrupt
+// data, not tight sizes); Electron clamps it up at construction, and the
+// resize listener then persists the clamped bounds.
+const MIN_WINDOW_WIDTH = 720;
+const MIN_WINDOW_HEIGHT = 480;
 // A saved window smaller than this is corrupt data, not a real resize.
 const MIN_RESTORE_WIDTH = 200;
 const MIN_RESTORE_HEIGHT = 150;
@@ -235,7 +250,6 @@ function focusMainWindow(): void {
 }
 
 function createWindow(): void {
-  const isMac = process.platform === 'darwin';
   const { bounds, maximized } = resolveWindowGeometry();
 
   mainWindow = new BrowserWindow({
@@ -243,6 +257,11 @@ function createWindow(): void {
     y: bounds.y || undefined,
     width: bounds.width,
     height: bounds.height,
+    minWidth: MIN_WINDOW_WIDTH,
+    minHeight: MIN_WINDOW_HEIGHT,
+    // Paint the window with the dark base surface before the renderer's first
+    // paint; Electron's #FFFFFF default causes a white flash at launch.
+    backgroundColor: APP_BACKGROUND,
     // macOS: keep the native frame but hide the title bar so the app content
     // extends under it, using the native traffic-light controls.
     // Windows/Linux: fully frameless, with a custom title bar drawn in the renderer.
@@ -389,6 +408,15 @@ app.whenReady().then(() => {
   // A non-primary instance is already on its way out; don't build a window it
   // would only have to tear down.
   if (!ownsSingleInstanceLock) return;
+
+  // Packaged builds otherwise get Electron's default menu (File/Edit/View/
+  // Window, including Reload and Toggle Dev Tools) — wrong for a converter
+  // app, and its accelerators stay live even on our frameless window. macOS
+  // keeps the default menu: its Edit roles are what provide copy/paste and
+  // the app-menu conventions.
+  if (!isMac) {
+    Menu.setApplicationMenu(null);
+  }
 
   // Defense-in-depth: converted output is rendered as markdown/HTML in the
   // renderer, and LLM API keys live in that same renderer's JS (required by
