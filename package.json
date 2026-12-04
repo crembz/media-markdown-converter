@@ -1,7 +1,7 @@
 {
   "name": "media-markdown-converter",
   "desktopName": "media-markdown-converter",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Convert paper notes and audio recordings to markdown using LLM vision and audio models",
   "author": {
     "name": "Crembz",
