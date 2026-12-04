@@ -9,7 +9,7 @@ export default tseslint.config(
   {
     // Build output, vendored assets, and the agent-driver tooling under
     // .claude — none of it is app source.
-    ignores: ['dist/**', 'dist-electron/**', 'dist-cli/**', 'node_modules/**', 'public/**', '.tmp-release/**', 'scripts/**', '.claude/**'],
+    ignores: ['dist/**', 'dist-electron/**', 'dist-cli/**', 'node_modules/**', 'public/**', '.tmp-release/**', 'scripts/**', '.claude/**', 'e2e/**'],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,

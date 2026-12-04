@@ -20,6 +20,8 @@
     "build-cli": "tsc --project tsconfig.cli.json",
     "test": "vitest run",
     "test:watch": "vitest",
+    "e2e:build": "tsc && vite build",
+    "test:e2e": "playwright test --config e2e/playwright.config.mjs",
     "lint": "eslint .",
     "preview": "vite preview"
   },

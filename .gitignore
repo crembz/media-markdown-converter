@@ -10,3 +10,5 @@ config.json
 .media-markdown-converter.json
 temp.zip
 .opencode/tmp/
+test-results/
+playwright-report/
