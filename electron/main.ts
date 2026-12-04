@@ -395,14 +395,16 @@ app.whenReady().then(() => {
   // the SDKs' dangerouslyAllowBrowser mode). A strict script-src blocks an
   // injected <script>/inline-handler from running even if some future XSS
   // vector appears. connect-src stays open since users can point providers
-  // at arbitrary local/remote base URLs (LM Studio, Ollama, self-hosted).
+  // at arbitrary local/remote base URLs (LM Studio, Ollama, self-hosted),
+  // and must also allow data: — audioFormData decodes big base64 uploads via
+  // a native data-URL fetch (see src/services/providers/shared/audio.ts).
   if (!isDev) {
     session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
       callback({
         responseHeaders: {
           ...details.responseHeaders,
           'Content-Security-Policy': [
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: http: ws: wss:;",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: https: http: ws: wss:;",
           ],
         },
       });

@@ -1,4 +1,4 @@
-import React, { memo } from 'react';
+import React, { memo, useEffect, useRef, useState } from 'react';
 import { estimateCost, UsageInfo } from '../services/llm';
 
 interface StatusBarProps {
@@ -10,6 +10,15 @@ interface StatusBarProps {
   hasConfig: boolean;
   convertingPage: { current: number; total: number } | null;
   isAudio: boolean;
+  /** Live ffmpeg split state for the focused audio job (App-owned, fed by
+   *  getAudioDuration + onSplitProgress). Renders the 'Splitting recording'
+   *  line while non-null during processing; a null totalSeconds (duration
+   *  probe failed) renders the line without numbers. */
+  audioSplit?: { totalSeconds: number | null; outSeconds: number } | null;
+  /** Monotonic run counter; keys the elapsed clock so each run remounts it
+   *  with a fresh start time — the mount-scoped interval pattern that adds
+   *  no react-hooks/set-state-in-effect warning (floor stays at two). */
+  runId?: number;
   batchStatus: 'idle' | 'processing' | 'done' | 'error';
   totalFiles: number;
   filesConverted: number;
@@ -73,6 +82,44 @@ function renderSummary(converted: number, skipped: number, failed: number): Reac
   ));
 }
 
+/** Audio-seconds → clock text: '04:12', or '3:36:00' past an hour (long
+ * recordings push both the split counter and the elapsed timer over 60m).
+ * Shared by the split line and the elapsed clock so the two never drift in
+ * format. */
+function formatClock(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = String(s % 60).padStart(2, '0');
+  const mm = String(m).padStart(2, '0');
+  return h > 0 ? `${h}:${mm}:${sec}` : `${mm}:${sec}`;
+}
+
+/** 'elapsed 03:41' — a wall-clock timer ticking from this component's mount.
+ * App keys it by runId, so each run gets a fresh clock by remount; the
+ * alternative (syncing a run-start prop into state in an effect) is exactly
+ * the set-state-in-effect pattern the lint floor only budgets twice. The
+ * interval is the only setState caller, so no render-phase updates. */
+function ElapsedClock(): React.ReactElement {
+  const startRef = useRef(0);
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    // Assigned here, not in render: Date.now() is impure and the purity rule
+    // (correctly) refuses it mid-render. setElapsed is still the effect's
+    // only state touch, and it happens in the interval tick, not the body.
+    startRef.current = Date.now();
+    const id = setInterval(() => {
+      setElapsed(Math.floor((Date.now() - startRef.current) / 1000));
+    }, 1000);
+    return () => clearInterval(id);
+  }, []);
+  return (
+    <span className="status-bar__model" title="Elapsed time for this run">
+      elapsed {formatClock(elapsed)}
+    </span>
+  );
+}
+
 function Spinner(): React.ReactElement {
   return (
     <svg
@@ -108,6 +155,8 @@ function StatusBar({
   hasConfig,
   convertingPage,
   isAudio,
+  audioSplit,
+  runId,
   batchStatus,
   totalFiles,
   filesConverted,
@@ -208,6 +257,20 @@ function StatusBar({
           Watching {watchingFolder.split(/[\\/]/).pop() || watchingFolder}
         </span>
       )}
+
+      {/* Honest wait-state during a run: the ffmpeg split line (App feeds it
+          from getAudioDuration + onSplitProgress; a null totalSeconds means
+          the duration probe failed → no numbers) and the run's elapsed clock.
+          Both reuse the status-bar__model pill — same no-new-CSS precedent
+          as the watch indicators above. */}
+      {batchStatus === 'processing' && audioSplit && (
+        <span className="status-bar__model" title="Splitting the recording into transcribable chunks">
+          {audioSplit.totalSeconds === null
+            ? 'Splitting recording…'
+            : `Splitting recording — ${formatClock(audioSplit.outSeconds)} / ${formatClock(audioSplit.totalSeconds)}`}
+        </span>
+      )}
+      {(isProcessing || batchStatus === 'processing') && <ElapsedClock key={runId ?? 0} />}
 
       <div className="status-bar__actions">
         {!isProcessing && batchStatus !== 'processing' && (

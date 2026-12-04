@@ -88,6 +88,18 @@ function LiveOutputPanel({
     ? (isSingleImage ? 'Converted' : `${totalFiles} file${totalFiles === 1 ? '' : 's'} converted`)
     : (isSingleImage ? 'Converting' : `File ${currentFileIndex + 1}/${totalFiles}`);
 
+  // The bar renders only when it can tell a true story: multi-page PDFs and
+  // the ffmpeg-chunked audio path report real n/N totals, and a finished run
+  // pins at 100%. A neutral audio start ({0, 0}) or a 1-of-1 total renders
+  // NO bar at all — a full bar the instant a 3-hour recording starts read as
+  // complete, and an empty one held at 0% for minutes read as a hang.
+  const showProgressBar = isComplete || (convertingPage !== null && convertingPage.total > 1);
+  const progressPct = isComplete
+    ? 100
+    : convertingPage && convertingPage.total > 0
+      ? (convertingPage.current / convertingPage.total) * 100
+      : 0;
+
   return (
     <div className="live-output-panel">
       <div className="live-output-panel__header">
@@ -134,21 +146,14 @@ function LiveOutputPanel({
         </div>
       </div>
 
-      <div className="live-output-panel__progress">
-        <div
-          className="live-output-panel__progress-bar"
-          style={{
-            // Held at full once finished. convertingPage is cleared when the
-            // run ends, so without this the bar would snap back to empty just
-            // as the result appears.
-            width: isComplete
-              ? '100%'
-              : convertingPage
-                ? `${(convertingPage.current / convertingPage.total) * 100}%`
-                : '0%',
-          }}
-        />
-      </div>
+      {showProgressBar && (
+        <div className="live-output-panel__progress">
+          <div
+            className="live-output-panel__progress-bar"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+      )}
 
       {mode === 'raw' ? (
         <textarea

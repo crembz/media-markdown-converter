@@ -245,7 +245,7 @@ describe('convertAudioToMarkdown (openai-compatible)', () => {
     init: RequestInit;
   }
 
-  /** Base64 of "sample audio bytes" — audioFormData decodes it with atob. */
+  /** Base64 of "sample audio bytes" — audioFormData decodes it via a native data-URL fetch. */
   const AUDIO_BASE64 = btoa('sample audio bytes');
 
   function configWith(overrides: Partial<AppConfig>): AppConfig {
@@ -468,6 +468,155 @@ describe('convertAudioToMarkdown (openai-compatible)', () => {
     expect(result).toContain('Chunk 2.');
     expect(onProgress).toHaveBeenCalledWith(2, 2);
     expect(cleanup).toHaveBeenCalledWith('/tmp/mmc-audio-test');
+  });
+
+  // ─── proactive duration-probed chunking + 413 split trigger ───────────────
+
+  // Fake ffmpeg audio IPC with an event log, so tests can assert the ORDER of
+  // probe → split → upload: the whole point of proactive chunking is that no
+  // upload goes on the wire before the split happens.
+  function stubElectronAudio(options: { duration?: number | null; files?: string[] }) {
+    const events: string[] = [];
+    const files = options.files ?? [
+      '/tmp/mmc-audio-test/chunk_0000.mp3',
+      '/tmp/mmc-audio-test/chunk_0001.mp3',
+    ];
+    const split = async (kind: string, chunkSeconds: number) => {
+      events.push(`${kind}:${chunkSeconds}`);
+      return { dir: '/tmp/mmc-audio-test', files };
+    };
+    const splitAudioFile = vi.fn(async (_filePath: string, chunkSeconds: number) => split('splitAudioFile', chunkSeconds));
+    const splitAudio = vi.fn(async (_audioBase64: string, chunkSeconds: number) => split('splitAudio', chunkSeconds));
+    vi.stubGlobal('window', {
+      electronAPI: {
+        getAudioDuration: vi.fn(async (_filePath: string) => {
+          events.push('probe');
+          return options.duration ?? null;
+        }),
+        splitAudioFile,
+        splitAudio,
+        readFileAsBase64: vi.fn(async () => `data:audio/mpeg;base64,${AUDIO_BASE64}`),
+        cleanupTempDir: vi.fn(async () => {}),
+      },
+    });
+    return { events, splitAudioFile, splitAudio };
+  }
+
+  // Fetch stub that answers per call index and logs uploads into the SAME
+  // event log as the IPC fake above, giving one merged timeline.
+  function stubOrderedFetch(events: string[], respond: (callIndex: number) => Response) {
+    const calls: FetchCall[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
+      events.push('fetch');
+      calls.push({ url: String(input), init: init ?? {} });
+      return respond(calls.length - 1);
+    }));
+    return calls;
+  }
+
+  const transcript = (text: string) =>
+    new Response(JSON.stringify({ text }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+  const transcribeLong = (
+    config: AppConfig,
+    onChunk: (text: string) => void = () => {},
+    onProgress?: (current: number, total: number) => void,
+  ) => convertAudioToMarkdown(
+    config, AUDIO_BASE64, 'audio/mpeg', onChunk,
+    new AbortController().signal, undefined, onProgress, '/home/alex/long.mp3',
+  );
+
+  it('probes the duration and chunks a long recording up front — the whole file is never uploaded', async () => {
+    // The measured failure this guards: a 3h36m m4a sat through a ~112 s
+    // whole-file transcode and a ~22 s renderer freeze before llama.cpp's
+    // server rejected the ~112 MB upload with a dead-end 413. At 400 s of
+    // audio there is no transcode and no whole-file POST at all.
+    const { events, splitAudioFile } = stubElectronAudio({ duration: 400 });
+    const calls = stubOrderedFetch(events, (i) => transcript(i === 0 ? 'One. Two.' : 'Three. Four. Five.'));
+    const onProgress = vi.fn();
+
+    const result = await transcribeLong(configWith({}), undefined, onProgress);
+
+    expect(events).toEqual(['probe', 'splitAudioFile:300', 'fetch', 'fetch']);
+    expect(splitAudioFile).toHaveBeenCalledWith('/home/alex/long.mp3', 300);
+    expect(calls).toHaveLength(2);
+    // Stitched with the chunkTextDelta space, then paragraph-formatted once.
+    expect(result).toBe('One. Two. Three. Four.\n\nFive.');
+    expect(onProgress.mock.calls).toEqual([[1, 2], [2, 2]]);
+  });
+
+  it('keeps the whole-file single upload when the probe cannot read a duration (null)', async () => {
+    const { events, splitAudioFile, splitAudio } = stubElectronAudio({ duration: null });
+    const calls = stubOrderedFetch(events, () => transcript('Done.'));
+
+    const result = await transcribeLong(configWith({}));
+
+    expect(events).toEqual(['probe', 'fetch']);
+    expect(calls).toHaveLength(1);
+    expect(splitAudioFile).not.toHaveBeenCalled();
+    expect(splitAudio).not.toHaveBeenCalled();
+    expect(result).toBe('Done.');
+  });
+
+  it('uploads a short recording (120 s) as a single POST without ever splitting', async () => {
+    const { events, splitAudioFile, splitAudio } = stubElectronAudio({ duration: 120 });
+    const calls = stubOrderedFetch(events, () => transcript('Done.'));
+
+    const result = await transcribeLong(configWith({}));
+
+    expect(events).toEqual(['probe', 'fetch']);
+    expect(calls).toHaveLength(1);
+    expect(splitAudioFile).not.toHaveBeenCalled();
+    expect(splitAudio).not.toHaveBeenCalled();
+    expect(result).toBe('Done.');
+  });
+
+  it('falls back to 300 s chunking when the whole-file upload dies with an empty-body 413', async () => {
+    // llama.cpp's ~110 MB payload cap: 413, empty body. Neither retryable nor
+    // a context overflow, so the split is the ONLY recovery — with a fake
+    // electronAPI present (the duration probe said null, so the upload went
+    // out first exactly like the old path).
+    const { events, splitAudioFile } = stubElectronAudio({ duration: null });
+    const calls = stubOrderedFetch(events, (i) =>
+      i === 0 ? new Response('', { status: 413 }) : transcript(`Chunk ${i}.`));
+
+    const result = await transcribeLong(configWith({}));
+
+    expect(events).toEqual(['probe', 'fetch', 'splitAudioFile:300', 'fetch', 'fetch']);
+    expect(splitAudioFile).toHaveBeenCalledWith('/home/alex/long.mp3', 300);
+    expect(calls).toHaveLength(3); // the 413 is not retryable — one attempt, then split
+    expect(result).toContain('Chunk 1.');
+    expect(result).toContain('Chunk 2.');
+  });
+
+  it('replans a proactive chunk run once when chunk 1 overflows before any delta', async () => {
+    // The blind 300 s split learned the server's real ceiling from the
+    // overflow's n_ctx (4096) — chunk 1 streamed nothing, so re-splitting at
+    // chunkSecondsForContext(4096)=196 re-emits no duplicate deltas.
+    const { events, splitAudioFile } = stubElectronAudio({ duration: 400 });
+    const calls = stubOrderedFetch(events, (i) =>
+      i === 0
+        ? new Response('{"error":{"code":400,"message":"request (6250 tokens) exceeds the available context size (4096 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":6250,"n_ctx":4096}}', { status: 400 })
+        : transcript(i === 1 ? 'First.' : 'Second.'));
+    const onChunk = vi.fn();
+
+    const result = await transcribeLong(configWith({}), onChunk);
+
+    expect(events).toEqual(['probe', 'splitAudioFile:300', 'fetch', 'splitAudioFile:196', 'fetch', 'fetch']);
+    expect(splitAudioFile.mock.calls.map((c) => c[1])).toEqual([300, 196]);
+    expect(calls).toHaveLength(3); // the overflow 400 is never retried either
+    // Only the successful run's deltas reach the live preview.
+    expect(onChunk.mock.calls).toEqual([['First.'], [' Second.']]);
+    expect(result).toBe('First. Second.');
+  });
+
+  it('rethrows a 413 verbatim when there is no electronAPI (CLI)', async () => {
+    // No window stub at all: the CLI has no ffmpeg IPC to chunk with, so the
+    // server's own message must arrive unchanged.
+    const calls = stubOrderedFetch([], () => new Response('', { status: 413 }));
+
+    await expect(transcribe(configWith({}))).rejects.toThrow(/^OpenAI-compatible transcription API error \(413\): $/);
+    expect(calls).toHaveLength(1);
   });
 
   it('rethrows the overflow error unchanged when ffmpeg IPC is unavailable (CLI)', async () => {

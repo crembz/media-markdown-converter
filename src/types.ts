@@ -225,6 +225,16 @@ export interface ElectronAPI {
    *  sending the whole recording across IPC as base64. */
   splitAudioFile(filePath: string, chunkSeconds: number): Promise<{ dir: string; files: string[] }>;
   cleanupTempDir(dirPath: string): Promise<void>;
+  /** Duration of the recording at `filePath` in fractional seconds, probed by
+   *  running the bundled ffmpeg against its metadata. Resolves null (never
+   *  rejects) when unknown: unreadable file, no ffmpeg binary, or a probe
+   *  still running after 15s. */
+  getAudioDuration(filePath: string): Promise<number | null>;
+  /** Subscribe to `split-audio-progress` pushes emitted while a split runs
+   *  (both split channels share it): `{ outSeconds }` is audio-seconds
+   *  encoded so far, throttled to ~1/s plus a final tick. Returns the
+   *  unsubscribe. */
+  onSplitProgress(callback: (progress: { outSeconds: number }) => void): () => void;
 
   // ── OS integration / watch folder / history (lane G) ────────────────────
   // Channel names below are the wire protocol with electron/ipc/system.ts —

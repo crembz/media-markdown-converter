@@ -65,6 +65,16 @@ export default function App() {
   const [isMaximized, setIsMaximized] = useState(false);
   const [pdfLoading, setPdfLoading] = useState(false);
   const [convertingPage, setConvertingPage] = useState<{ current: number; total: number } | null>(null);
+  // Honest wait-state for the focused audio job: ffmpeg split progress fed by
+  // a best-effort getAudioDuration probe plus onSplitProgress pushes (~1/s
+  // while ffmpeg is segmenting). Null = no split story to tell; a null
+  // totalSeconds means the probe failed and the status line renders no
+  // numbers ('Splitting recording…').
+  const [audioSplit, setAudioSplit] = useState<{ totalSeconds: number | null; outSeconds: number } | null>(null);
+  // Monotonic run counter — keys StatusBar's elapsed clock so every run
+  // remounts it fresh. Remount-per-run avoids a third
+  // react-hooks/set-state-in-effect warning (documented floor is two).
+  const [runId, setRunId] = useState(0);
   const [batchFiles, setBatchFiles] = useState<Array<BatchFile | null>>([]);
   const [currentFileIndex, setCurrentFileIndex] = useState(0);
   const [batchStatus, setBatchStatus] = useState<'idle' | 'processing' | 'done' | 'error'>('idle');
@@ -169,13 +179,13 @@ export default function App() {
     setUsageInfo(prev => mergeUsage(prev ?? undefined, usage) ?? null);
   }, []);
 
-  // Audio files aren't paginated (convertingPage is otherwise always {1, 1}
-  // for them), but a long recording sent through OpenRouter does get split
-  // into several sequential chunks — reusing convertingPage's {current,
-  // total} shape for that lets the same progress UI show real progress
-  // ("chunk 2 of 5") instead of a meaningless "page 1 of 1". Under batch
-  // concurrency the worker calls it through a focus gate, so only the
-  // focused job's progress reaches the UI.
+  // Audio files aren't paginated (the audio branch reports the neutral
+  // {0, 0} instead), but a long recording sent through OpenRouter or an
+  // overflowing local server does get split into several sequential chunks —
+  // reusing convertingPage's {current, total} shape for that lets the same
+  // progress UI show real progress ("chunk 2 of 5") instead of a
+  // meaningless "page 1 of 1". Under batch concurrency the worker calls it
+  // through a focus gate, so only the focused job's progress reaches the UI.
   const handleAudioProgress = useCallback((current: number, total: number) => {
     setConvertingPage({ current, total });
   }, []);
@@ -239,6 +249,7 @@ export default function App() {
     setCurrentPage(0);
     setError(null);
     setConvertingPage(null);
+    setAudioSplit(null);
     setBatchStatus('idle');
     setOutcomes([]);
     setUsageInfo(null);
@@ -484,12 +495,18 @@ export default function App() {
     // handleConvert call, mutated only by this run's workers.
     const runningIndices = new Set<number>();
     const focus = { index: -1 };
+    // Which job currently owns the StatusBar split line (audio runs only).
+    // Like `focus` it is per-run state read through the closure, never
+    // captured — the duration probe and every delta check it before writing.
+    const splitOwner = { index: -1 };
     const adoptFocus = (index: number) => {
       focus.index = index;
+      splitOwner.index = -1;
       setCurrentFileIndex(index);
       // The preview is cleared at *adoption*, not at job start: a worker
       // that starts in the background must not wipe the focused job's text.
       setLiveOutputNow('');
+      setAudioSplit(null);
     };
     const releaseFocus = (index: number) => {
       runningIndices.delete(index);
@@ -604,6 +621,11 @@ export default function App() {
     // Usage is run-wide now (see handleUsage): reset once here, not per file.
     setUsageInfo(null);
     setLiveOutputNow('');
+    // Fresh run: drop the last run's split line and hand the StatusBar
+    // elapsed clock a new key so it restarts at 00:00 (the clock resets by
+    // remount, which is why this adds no new set-state-in-effect warning).
+    setAudioSplit(null);
+    setRunId((n) => n + 1);
 
     /**
      * Convert exactly one job: the old sequential for-of's per-iteration body,
@@ -676,18 +698,56 @@ export default function App() {
       try {
         const source = await job.loadPages();
         try {
-          showProgress(1, source.count);
           // No per-file usage reset anymore — usageInfo is run-wide now
           // (reset once at the top of the run) — and no per-file preview
           // clear either: this job's text was cleared when it adopted the
           // focus, or will be when it is promoted to it.
 
           if (job.kind === 'audio') {
+            // Audio isn't paginated: the old showProgress(1, 1) pinned the
+            // panel bar at 100% the moment the job started — minutes before
+            // the first token, it read as *complete*. {0, 0} is the neutral
+            // state (LiveOutputPanel renders no bar/label below total > 1);
+            // the ffmpeg-chunked path inside convertAudioToMarkdown calls
+            // onProgress(n, N) with real totals and that display keeps
+            // working untouched.
+            showProgress(0, 0);
+            // A long recording's wait has a silent first act: ffmpeg
+            // segments/transcodes the file before the first request leaves.
+            // Make it visible — focus-gated like every other single-slot
+            // UI touch — by claiming the split line and probing the
+            // duration best-effort; the App-level onSplitProgress
+            // subscription feeds outSeconds afterwards.
+            if (focused() && job.sourcePath && typeof window.electronAPI !== 'undefined') {
+              splitOwner.index = job.index;
+              setAudioSplit({ totalSeconds: null, outSeconds: 0 });
+              window.electronAPI.getAudioDuration(job.sourcePath)
+                .then((totalSeconds) => {
+                  // Probe failure (null) or a focus switch since: leave the
+                  // numbers-less 'Splitting recording…' line as-is.
+                  if (totalSeconds === null || splitOwner.index !== job.index) return;
+                  setAudioSplit((prev) => (prev ? { ...prev, totalSeconds } : prev));
+                })
+                .catch(() => {
+                  // Best-effort probe; never fails the job.
+                });
+            }
+            // The first streamed delta ends the silent phase the split line
+            // describes (chunks only POST after ffmpeg finished) — retire
+            // the line. Re-setting the same null is a React bail, not a
+            // re-render, so this costs nothing per token.
+            const showAudioChunk = (chunk: string) => {
+              if (focused() && splitOwner.index === job.index) {
+                splitOwner.index = -1;
+                setAudioSplit(null);
+              }
+              showChunk(chunk);
+            };
             result = await convertAudioToMarkdown(
               config,
               await source.page(0),
               getAudioMimeType(job.filename),
-              showChunk,
+              showAudioChunk,
               abortController.signal,
               handleUsage,
               showProgress,
@@ -695,6 +755,7 @@ export default function App() {
             );
             showOutput(result);
           } else {
+            showProgress(1, source.count);
             // One request per page, deliberately — sending a whole document
             // at once would exhaust a local model's context. Do not batch
             // these. Each page also only exists as a data URI for the
@@ -844,6 +905,9 @@ export default function App() {
     } finally {
       setIsProcessing(false);
       setConvertingPage(null);
+      // The run is over — the split line must not outlive it (late split
+      // ticks then bail in the subscription, which only patches a live slot).
+      setAudioSplit(null);
       abortControllerRef.current = null;
       // Anything still 'running' here (an abort that streamed nothing, or an
       // unexpected throw outside the pool workers) wrote nothing and counted
@@ -991,6 +1055,18 @@ export default function App() {
   useEffect(() => {
     if (typeof window.electronAPI === 'undefined') return;
     return window.electronAPI.onFolderFiles((paths) => folderFilesHandlerRef.current(paths));
+  }, []);
+
+  // ffmpeg split/transcode progress: fires ~1/s while ffmpeg is segmenting a
+  // long recording (audio runs only). Feeds ONLY the outSeconds of the
+  // audioSplit slot set by the focused audio job — with no tracked split
+  // (null slot) the updater returns the previous value unchanged, so React
+  // bails and a stray tick costs no re-render.
+  useEffect(() => {
+    if (typeof window.electronAPI === 'undefined') return;
+    return window.electronAPI.onSplitProgress((progress) => {
+      setAudioSplit((prev) => (prev ? { ...prev, outSeconds: progress.outSeconds } : prev));
+    });
   }, []);
 
   // Drain after a run lands (done/error — whether it was the watch run, a
@@ -1259,6 +1335,8 @@ export default function App() {
         hasConfig={!!config}
         convertingPage={convertingPage}
         isAudio={isAudio}
+        audioSplit={audioSplit}
+        runId={runId}
         batchStatus={batchStatus}
         totalFiles={validFileCount}
         filesConverted={totals.converted}

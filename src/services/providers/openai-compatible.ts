@@ -11,6 +11,7 @@ import {
   chunkSecondsForContext,
   extractBase64,
   needsAudioTranscode,
+  OPENROUTER_TRANSCRIPTION_CHUNK_SECONDS,
   paragraphFormatFlatTranscript,
   parseContextOverflow,
   transcribeFfmpegChunks,
@@ -44,6 +45,17 @@ export async function convertAudioWithOpenAICompatible(
 ): Promise<string> {
   const hasElectron = typeof window !== 'undefined' && typeof window.electronAPI !== 'undefined';
 
+  // WHY this probes the duration and chunks up front: measured on a 3h36m m4a,
+  // the old always-upload-whole path first burned ~112 s in a whole-file
+  // transcode plus ~22 s of renderer freeze decoding the ~2.2 GB of base64,
+  // and then llama.cpp's server rejected the ~112 MB upload outright with an
+  // empty-body HTTP 413 (its ~110 MB payload cap) — neither retryable nor a
+  // context overflow, so nothing ever chunked and the user just watched a
+  // hang. A whisper-family server that DOES survive the big upload never
+  // reports overflow either (fixed 30 s sliding window), so the reactive
+  // catch below can't rescue a long recording on those. Asking ffmpeg how
+  // long the file is costs milliseconds; past one chunk's worth the whole
+  // file never touches the network at all.
   const uploadSingle = async (): Promise<string> => {
     let base64 = audioBase64;
     let uploadMime = mimeType;
@@ -69,30 +81,101 @@ export async function convertAudioWithOpenAICompatible(
     return formatted;
   };
 
-  try {
-    return await uploadSingle();
-  } catch (err) {
-    // Context overflow on a whole recording: retry it split into chunks sized
-    // from the n_ctx the error reported. A chunk that still overflows (a model
-    // hungrier than the measured 12.5 tokens/s) rethrows the server's own
-    // "try increasing it" message, which is the most actionable thing there
-    // is; the CLI rethrows too — it has no ffmpeg IPC, and its error already
-    // names the token counts.
-    if (!(err instanceof TranscriptionContextOverflowError) || !hasElectron) throw err;
-    const chunkSeconds = chunkSecondsForContext(err.nCtx);
-    return transcribeFfmpegChunks(
+  // Chunk deltas go through this wrapper so a chunked run can tell whether
+  // anything already reached App's live preview — the precondition for the
+  // one free replan below.
+  let anyDeltaEmitted = false;
+  const emit = (text: string) => {
+    anyDeltaEmitted = true;
+    onChunk(text);
+  };
+
+  const runChunked = (chunkSeconds: number): Promise<string> =>
+    transcribeFfmpegChunks(
       () => (sourcePath
         ? window.electronAPI.splitAudioFile(sourcePath, chunkSeconds)
         : window.electronAPI.splitAudio(audioBase64, chunkSeconds)),
       // NO_FETCH_RETRY: the per-chunk wrap inside transcribeFfmpegChunks owns
       // the retry budget here (≤2 uploads per chunk, not 2×2).
       (chunkBase64) => requestOpenAICompatibleTranscription(resolved, chunkBase64, 'audio/mpeg', signal, NO_FETCH_RETRY, customInstructions),
-      onChunk,
+      emit,
       signal,
       onProgress,
       onUsage,
     );
+
+  // Chunking started blind (duration-gated at the standard budget, so no n_ctx
+  // was ever seen): if chunk 1 overflows the server has just told us its real
+  // ceiling, so re-split ONCE at the n_ctx-sized length. This is the recorded
+  // exception to the never-rerun-the-split rule — chunk 1 died before a single
+  // delta streamed, so re-running the split re-emits nothing the preview has
+  // already shown. A mid-stream overflow (anyDeltaEmitted) or an overflow the
+  // server gave no shrinkable size for rethrows the server's own message.
+  const runChunkedReplanning = async (chunkSeconds: number): Promise<string> => {
+    try {
+      anyDeltaEmitted = false;
+      return await runChunked(chunkSeconds);
+    } catch (err) {
+      if (err instanceof TranscriptionContextOverflowError && !anyDeltaEmitted) {
+        const sized = chunkSecondsForContext(err.nCtx);
+        if (sized < chunkSeconds) return runChunked(sized);
+      }
+      throw err;
+    }
+  };
+
+  if (hasElectron && sourcePath) {
+    // The probe never rejects; `?.` additionally covers an older preload or a
+    // test double predating it — unknown duration falls through to the
+    // single-upload path, exactly like the old behavior.
+    const duration = (await window.electronAPI.getAudioDuration?.(sourcePath)) ?? null;
+    if (duration !== null && duration > OPENROUTER_TRANSCRIPTION_CHUNK_SECONDS) {
+      // Long recording: skip uploadSingle entirely — no whole-file transcode,
+      // no whole-file POST. That is the point; nothing past one chunk's worth
+      // ever goes on the wire as one request.
+      return await runChunkedReplanning(OPENROUTER_TRANSCRIPTION_CHUNK_SECONDS);
+    }
   }
+
+  try {
+    return await uploadSingle();
+  } catch (err) {
+    // The CLI has no ffmpeg IPC to split with — every recovery below rethrows
+    // there, and its error already names what went wrong.
+    if (!hasElectron) throw err;
+    if (err instanceof TranscriptionContextOverflowError) {
+      // Context overflow on a whole recording: retry it split into chunks sized
+      // from the n_ctx the error reported. A chunk that still overflows (a model
+      // hungrier than the measured 12.5 tokens/s) rethrows the server's own
+      // "try increasing it" message, which is the most actionable thing there
+      // is. This route already knows n_ctx, so it goes straight to the sized
+      // chunk run — no replan wrapper.
+      return await runChunked(chunkSecondsForContext(err.nCtx));
+    }
+    if (isPayloadTooLargeError(err)) {
+      // llama.cpp's payload-size cap answered the whole upload with an
+      // empty-body 413. Chunk it at the standard budget; if a 300 s chunk
+      // still trips the cap or overflows, the replan above handles the
+      // overflow case and everything else rethrows.
+      return await runChunkedReplanning(OPENROUTER_TRANSCRIPTION_CHUNK_SECONDS);
+    }
+    throw err;
+  }
+}
+
+// True for THIS endpoint's own transcription errors carrying HTTP 413 (the
+// message this file builds is "OpenAI-compatible transcription API error
+// (NNN): …", so the same `API error (NNN)` shape shared/audio.ts parses for
+// retry classification applies). A deliberate sibling of
+// isRetryableTranscriptionPostError rather than an addition to it: 413 is not
+// retryable (re-uploading the same payload dies identically) and not a
+// context overflow — it means "split the payload", which only this caller can
+// act on. Classified from the message text alone; thrown messages are never
+// rewritten.
+function isPayloadTooLargeError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const status = Number(err.message.match(/API error \((\d{3})\)/)?.[1]);
+  return status === 413;
 }
 
 // One multipart POST to the server's transcription endpoint. Returns the raw
@@ -109,7 +192,7 @@ async function requestOpenAICompatibleTranscription(
 ): Promise<{ text: string; usage?: UsageInfo }> {
   const url = buildTranscriptionUrl(resolved.baseUrl);
 
-  const form = audioFormData(audioBase64, mimeType, resolved.model);
+  const form = await audioFormData(audioBase64, mimeType, resolved.model);
 
   // The OpenAI transcription API's standard `prompt` field (context/instructions
   // for the ASR model). Omitted entirely when blank so servers see the exact

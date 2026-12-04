@@ -89,6 +89,23 @@ const electronAPI: ElectronAPI = {
     return ipcRenderer.invoke('cleanup-temp-dir', dirPath);
   },
 
+  getAudioDuration: async (filePath: string): Promise<number | null> => {
+    return ipcRenderer.invoke('get-audio-duration', filePath);
+  },
+
+  // Progress push from the split handlers in electron/ipc/audio.ts; wraps the
+  // callback like every other listener here so the raw IpcRendererEvent never
+  // crosses the bridge.
+  onSplitProgress: (callback: (progress: { outSeconds: number }) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, progress: { outSeconds: number }) => {
+      callback(progress);
+    };
+    ipcRenderer.on('split-audio-progress', listener);
+    return () => {
+      ipcRenderer.removeListener('split-audio-progress', listener);
+    };
+  },
+
   // Lane G: OS-opened files, watch folder, conversion history. Listener
   // subscriptions wrap the callback exactly like onWindowStateChanged so
   // the raw IpcRendererEvent never crosses the bridge, and are registered

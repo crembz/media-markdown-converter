@@ -101,7 +101,7 @@ export async function convertAudioWithMistral(
 ): Promise<string> {
   const url = `${baseUrl.replace(/\/+$/, '')}/audio/transcriptions`;
 
-  const form = audioFormData(audioBase64, mimeType, model);
+  const form = await audioFormData(audioBase64, mimeType, model);
   form.append('diarize', 'true');
   form.append('timestamp_granularities', 'segment');
 

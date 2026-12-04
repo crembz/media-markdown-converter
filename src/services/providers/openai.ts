@@ -24,7 +24,7 @@ async function convertAudioWithOpenAITranscription(
 ): Promise<string> {
   const url = 'https://api.openai.com/v1/audio/transcriptions';
 
-  const form = audioFormData(audioBase64, mimeType, model);
+  const form = await audioFormData(audioBase64, mimeType, model);
 
   const instructions = customInstructions?.trim();
   if (instructions) {
