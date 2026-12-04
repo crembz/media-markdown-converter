@@ -7,6 +7,8 @@ import {
   assertCleanupTempTarget,
   assertExtension,
   assertSafePath,
+  isWatchableNewFile,
+  sanitizeHistoryEntry,
 } from './pathGuards';
 
 // An absolute directory on every platform — the guards demand absolute input,
@@ -128,5 +130,79 @@ describe('assertCleanupTempTarget', () => {
     const target = underRoot('mmc-audio-x');
     expect(assertCleanupTempTarget(target, tempRoot)).toBe(resolve(tempRoot, 'mmc-audio-x'));
     expect(assertCleanupTempTarget(target, tempRoot + sep)).toBe(resolve(tempRoot, 'mmc-audio-x'));
+  });
+});
+
+describe('isWatchableNewFile', () => {
+  it('accepts supported media extensions, bare name or full path, case-insensitively', () => {
+    expect(isWatchableNewFile('scan.png')).toBe(true);
+    expect(isWatchableNewFile('MEETING.MP3')).toBe(true);
+    expect(isWatchableNewFile('/var/spool/scan-001.pdf')).toBe(true);
+    expect(isWatchableNewFile('C:\\scanner\\page 1.PNG')).toBe(true);
+  });
+
+  it('rejects dotfiles, extension-less names, and unsupported types (including .md output)', () => {
+    expect(isWatchableNewFile('.hidden.png')).toBe(false);
+    expect(isWatchableNewFile('/tmp/.config.png')).toBe(false);
+    expect(isWatchableNewFile('Makefile')).toBe(false);
+    expect(isWatchableNewFile('notes.txt')).toBe(false);
+    // The app's own markdown output lands in a fixed-folder watch setup;
+    // writing it back as a new input would loop.
+    expect(isWatchableNewFile('note.md')).toBe(false);
+    expect(isWatchableNewFile('archive.zip')).toBe(false);
+  });
+
+  it('rejects part-download and scanner temp extensions', () => {
+    for (const name of ['scan.png.tmp', 'movie.mp4.part', 'page.pdf.crdownload', 'x.PNG.download']) {
+      expect(isWatchableNewFile(name)).toBe(false);
+    }
+  });
+
+  it('rejects empty input', () => {
+    expect(isWatchableNewFile('')).toBe(false);
+  });
+});
+
+describe('sanitizeHistoryEntry', () => {
+  it('keeps a well-formed entry verbatim', () => {
+    const entry = {
+      ts: '2026-12-04T10:00:00.000Z',
+      filename: 'scan.png',
+      kind: 'document' as const,
+      model: 'gpt-test',
+      output: abs('out', 'scan.md'),
+      error: undefined,
+    };
+    expect(sanitizeHistoryEntry(entry)).toEqual({
+      ts: entry.ts, filename: 'scan.png', kind: 'document', model: 'gpt-test', output: abs('out', 'scan.md'),
+    });
+  });
+
+  it('requires filename and a valid kind', () => {
+    expect(() => sanitizeHistoryEntry(null)).toThrow('append-history: entry must be an object');
+    expect(() => sanitizeHistoryEntry({ kind: 'document' })).toThrow('append-history: filename is required');
+    expect(() => sanitizeHistoryEntry({ filename: 'x.png', kind: 'video' })).toThrow('append-history: kind must be "document" or "audio"');
+  });
+
+  it('replaces a non-string ts with this process clock and drops unknown/blank fields', () => {
+    const clean = sanitizeHistoryEntry({ filename: 'x.png', kind: 'audio', ts: 42, model: '', extra: 'ignored' });
+    expect(new Date(clean.ts).getTime()).not.toBeNaN();
+    expect('extra' in clean).toBe(false);
+    expect('model' in clean).toBe(false);
+    expect(clean.partial).toBeUndefined();
+  });
+
+  it('guards output like every other renderer-supplied path and keeps partial only when true', () => {
+    expect(() => sanitizeHistoryEntry({ filename: 'x.png', kind: 'document', output: 'relative/scan.md' }))
+      .toThrow('append-history: an absolute path is required');
+    expect(sanitizeHistoryEntry({ filename: 'x.png', kind: 'document', partial: false }).partial).toBeUndefined();
+    expect(sanitizeHistoryEntry({ filename: 'x.png', kind: 'document', partial: true }).partial).toBe(true);
+  });
+
+  it('caps free-text length so one pathological error cannot bloat the log', () => {
+    const clean = sanitizeHistoryEntry({ filename: 'f'.repeat(600), kind: 'document', error: 'e'.repeat(5000) });
+    expect(clean.filename).toHaveLength(500);
+    expect(clean.filename.endsWith('…')).toBe(true);
+    expect(clean.error).toHaveLength(2000);
   });
 });

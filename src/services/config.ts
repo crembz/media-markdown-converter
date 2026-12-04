@@ -82,6 +82,11 @@ export async function loadConfig(): Promise<AppConfig | null> {
         audioCustomInstructions: fileConfig.audioCustomInstructions,
         outputMode: fileConfig.outputMode,
         frontmatter: fileConfig.frontmatter,
+        // Lane G found this one missing: Settings stores watchFolder, the
+        // IPC round-trip preserves it, but the whitelist here dropped it —
+        // the field evaporated on every load and the watch trigger could
+        // never see it. Same absent-stays-undefined rule as the block above.
+        watchFolder: fileConfig.watchFolder,
         // Audio env vars are merged into the file branch (see the caveat
         // above). Unlike apiKey above, the audio env var wins over the file —
         // env is the documented override, and there is no stored encryption

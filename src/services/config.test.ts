@@ -42,6 +42,7 @@ describe('loadConfig — file branch passthrough of the Settings-only fields', (
       audioCustomInstructions: 'The interviewer is called Mara.',
       outputMode: 'source',
       frontmatter: { enabled: true, source: true, model: false, date: true },
+      watchFolder: '/scans/incoming',
     });
 
     const config = await loadConfig();
@@ -50,6 +51,9 @@ describe('loadConfig — file branch passthrough of the Settings-only fields', (
     expect(config?.audioCustomInstructions).toBe('The interviewer is called Mara.');
     expect(config?.outputMode).toBe('source');
     expect(config?.frontmatter).toEqual({ enabled: true, source: true, model: false, date: true });
+    // Lane G regression: watchFolder was missing from the whitelist for a
+    // whole wave — Settings saved it, IPC kept it, loadConfig dropped it.
+    expect(config?.watchFolder).toBe('/scans/incoming');
   });
 
   it('leaves all four undefined when an older config.json has none (zero migration)', async () => {
@@ -64,6 +68,7 @@ describe('loadConfig — file branch passthrough of the Settings-only fields', (
     expect(config?.audioCustomInstructions).toBeUndefined();
     expect(config?.outputMode).toBeUndefined();
     expect(config?.frontmatter).toBeUndefined();
+    expect(config?.watchFolder).toBeUndefined();
   });
 
   it('hands a partial frontmatter object back untouched — no field defaults injected', async () => {
@@ -108,6 +113,7 @@ describe('loadConfig — env branch omits the Settings-only fields', () => {
       audioCustomInstructions: 'ignored',
       outputMode: 'source',
       frontmatter: { enabled: true },
+      watchFolder: '/ignored',
     });
 
     const config = await loadConfig();
@@ -119,6 +125,7 @@ describe('loadConfig — env branch omits the Settings-only fields', () => {
     expect(Object.keys(config ?? {})).not.toContain('audioCustomInstructions');
     expect(Object.keys(config ?? {})).not.toContain('outputMode');
     expect(Object.keys(config ?? {})).not.toContain('frontmatter');
+    expect(Object.keys(config ?? {})).not.toContain('watchFolder');
   });
 });
 
@@ -133,6 +140,7 @@ describe('loadConfig — no usable config', () => {
     expect(config?.audioCustomInstructions).toBeUndefined();
     expect(config?.outputMode).toBeUndefined();
     expect(config?.frontmatter).toBeUndefined();
+    expect(config?.watchFolder).toBeUndefined();
   });
 
   it('returns null (not defaults) when there is no electronAPI at all', async () => {

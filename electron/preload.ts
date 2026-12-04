@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import type { AppConfig, ElectronAPI } from '../src/types';
+import type { AppConfig, ConversionHistoryEntry, ElectronAPI } from '../src/types';
 
 // Both shapes are declared once in src/types.ts; re-exported here so anything
 // importing them from the preload entry point still resolves.
@@ -80,6 +80,47 @@ const electronAPI: ElectronAPI = {
 
   cleanupTempDir: async (dirPath: string): Promise<void> => {
     return ipcRenderer.invoke('cleanup-temp-dir', dirPath);
+  },
+
+  // Lane G: OS-opened files, watch folder, conversion history. Listener
+  // subscriptions wrap the callback exactly like onWindowStateChanged so
+  // the raw IpcRendererEvent never crosses the bridge, and are registered
+  // at preload time (before the page runs) so the post-load open-files
+  // push can't race them.
+  takeInitialFiles: async (): Promise<string[]> => {
+    return ipcRenderer.invoke('take-initial-files');
+  },
+
+  onOpenFiles: (callback: (paths: string[]) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, paths: string[]) => {
+      callback(paths);
+    };
+    ipcRenderer.on('open-files', listener);
+    return () => {
+      ipcRenderer.removeListener('open-files', listener);
+    };
+  },
+
+  watchFolder: async (path: string): Promise<void> => {
+    return ipcRenderer.invoke('watch-folder', path);
+  },
+
+  unwatchFolder: async (): Promise<void> => {
+    return ipcRenderer.invoke('unwatch-folder');
+  },
+
+  onFolderFiles: (callback: (paths: string[]) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, paths: string[]) => {
+      callback(paths);
+    };
+    ipcRenderer.on('folder-files', listener);
+    return () => {
+      ipcRenderer.removeListener('folder-files', listener);
+    };
+  },
+
+  appendHistory: async (entry: ConversionHistoryEntry): Promise<void> => {
+    return ipcRenderer.invoke('append-history', entry);
   },
 };
 

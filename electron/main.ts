@@ -9,6 +9,7 @@ import { READABLE_EXTENSIONS } from '../src/utils/pathGuards';
 import { registerAudioIpc } from './ipc/audio';
 import { registerConfigIpc } from './ipc/config';
 import { registerFileIpc } from './ipc/files';
+import { registerSystemIpc } from './ipc/system';
 import { registerWindowIpc } from './ipc/window';
 
 const isDev = process.env.NODE_ENV === 'development';
@@ -16,6 +17,9 @@ const isDev = process.env.NODE_ENV === 'development';
 const userDataPath = app.getPath('userData');
 const configPath = join(userDataPath, 'config.json');
 const windowStatePath = join(userDataPath, 'window-state.json');
+// Append-only conversion history (lane G): one JSONL line per converted or
+// failed job, written by electron/ipc/system.ts.
+const historyPath = join(userDataPath, 'conversion-history.jsonl');
 
 const DEFAULT_WINDOW_WIDTH = 1200;
 const DEFAULT_WINDOW_HEIGHT = 800;
@@ -319,6 +323,24 @@ function createWindow(): void {
 // Auto-update (TODO.md "OS integration")
 // ---------------------------------------------------------------------------
 /**
+ * Lane G gating: a configured watch folder means unattended scanner mode —
+ * the "update ready, restart now?" dialog must not pop over a silent
+ * auto-run. Read straight from config.json here because the config IPC's
+ * load is renderer-driven (and decrypts keys); watchFolder is plaintext,
+ * only its existence matters, and nothing may be logged about the file's
+ * other contents. Anything unreadable/corrupt counts as "no watch folder",
+ * i.e. today's updater behavior.
+ */
+function watchFolderConfigured(): boolean {
+  try {
+    const parsed = JSON.parse(readFileSync(configPath, 'utf-8')) as { watchFolder?: unknown };
+    return typeof parsed?.watchFolder === 'string' && parsed.watchFolder.trim() !== '';
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Lazy on purpose: electron-updater is only loadable in a packaged app, and it
  * reads `app-update.yml` from the packaged resources at import/first-check
  * time. Dev and unpacked runs have no such file, so the whole thing is skipped
@@ -327,6 +349,10 @@ function createWindow(): void {
  */
 async function setupAutoUpdater(): Promise<void> {
   if (isDev || !app.isPackaged) return;
+  if (watchFolderConfigured()) {
+    console.log('Watch folder configured — skipping updater startup check (unattended mode)');
+    return;
+  }
   try {
     const { autoUpdater } = await import('electron-updater');
     // autoDownload and autoInstallOnAppQuit stay on (the defaults): the
@@ -422,6 +448,15 @@ app.whenReady().then(() => {
   registerFileIpc({ getMainWindow: () => mainWindow });
   registerWindowIpc({ getMainWindow: () => mainWindow });
   registerAudioIpc();
+  // Lane G: open-with delivery (drain of the queue above), the watch-folder
+  // session and the history log. The queue crosses as a thunk — the same
+  // deps-seam shape as getMainWindow — so this module never gains an
+  // ipc→main import cycle.
+  registerSystemIpc({
+    getMainWindow: () => mainWindow,
+    drainPendingOpenFiles,
+    historyPath,
+  });
 
   createWindow();
 

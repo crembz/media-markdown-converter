@@ -7,6 +7,7 @@ import { pageSourceFromPdfDoc, singlePageSource, type PageSource } from './utils
 import { getFileKind, getAudioMimeType, type FileKind } from './utils/fileKind';
 import { buildFrontmatter, interruptedNotice, PAGE_SEPARATOR, stripExtension, timestampedMarkdownName } from './utils/markdown';
 import { joinOutPath, resolveOutTarget, type OutTarget } from './utils/out-target';
+import { pathsToBatchFiles } from './utils/openFiles';
 import {
   createOutcomes,
   markOutcome,
@@ -16,7 +17,7 @@ import {
   type JobOutcome,
 } from './utils/outcomes';
 import { runPool } from './utils/pool';
-import type { BatchFile, MediaFileType } from './types';
+import type { BatchFile, ConversionHistoryEntry, MediaFileType } from './types';
 import ImageUploader from './components/ImageUploader';
 import ImagePreview from './components/ImagePreview';
 import StatusBar from './components/StatusBar';
@@ -82,6 +83,19 @@ export default function App() {
   const [liveOutput, setLiveOutput] = useState('');
   const [usageInfo, setUsageInfo] = useState<UsageInfo | null>(null);
 
+  // ── Watch folder (lane G) ─────────────────────────────────────────────────
+  // `watchPaused` is the StatusBar Stop control: it closes the main-process
+  // watcher for this session only — Settings owns config.watchFolder, and the
+  // next save (or an app restart) resumes the watch. `watchStartError` is the
+  // one-line reason the watcher isn't running (folder gone etc.).
+  const [watchPaused, setWatchPaused] = useState(false);
+  const [watchStartError, setWatchStartError] = useState<string | null>(null);
+  // A watch run (or any run) in flight blocks the next queued one; events
+  // arriving meanwhile stay in watchQueueRef (indices into batchFiles) and
+  // drain when batchStatus lands on done/error — see the effects below.
+  const watchRunActiveRef = useRef(false);
+  const watchQueueRef = useRef<number[]>([]);
+
   // Read (not subscribed to) inside handleConvert, which the conflict dialog
   // calls immediately after setting them — state wouldn't be visible yet.
   // conflictStrategy is a ref only: it was previously mirrored from state that
@@ -93,6 +107,13 @@ export default function App() {
   // conflictStrategyRef: startWithStrategy fires before state is visible.
   const retryIndicesRef = useRef<number[] | null>(null);
   const existingFilesRef = useRef(existingFiles);
+  // Lane G: watch/open-with events append batch entries and start a scoped
+  // run in the same tick — the state mirror isn't visible to handleConvert
+  // yet, so the batch source and the run-completion check read these refs
+  // (same stale-closure pattern as conflictStrategyRef above). The merge
+  // updates batchFilesRef synchronously; everything else mirrors state.
+  const batchFilesRef = useRef(batchFiles);
+  const batchStatusRef = useRef(batchStatus);
   const abortControllerRef = useRef<AbortController | null>(null);
   const previewRef = useRef<PageSource | null>(null);
   // Original File of a single-file PDF drop, kept so a conversion can open
@@ -162,6 +183,14 @@ export default function App() {
   useEffect(() => {
     existingFilesRef.current = existingFiles;
   }, [existingFiles]);
+
+  useEffect(() => {
+    batchFilesRef.current = batchFiles;
+  }, [batchFiles]);
+
+  useEffect(() => {
+    batchStatusRef.current = batchStatus;
+  }, [batchStatus]);
 
   useEffect(() => {
     loadConfig().then(setConfig);
@@ -268,6 +297,77 @@ export default function App() {
     setCurrentFilename(null);
   }, [resetConversionState]);
 
+  /**
+   * Lane G merge for OS-opened (`open-files`/`take-initial-files`) and
+   * watch-folder (`folder-files`) paths: unsupported extensions are dropped
+   * and everything lands in the batch list, de-duplicated by path — the
+   * mount pull and the post-load push peek at the same main-process queue,
+   * and a watcher can re-report a path the user already dropped in. The
+   * batch takes them wholesale when nothing is loaded (a lone single-file
+   * preview is torn down through the usual swap path so its PageSource is
+   * disposed), appends otherwise. Returns the new entries' batch indices;
+   * open-with callers convert nothing (the user presses Convert), a watch
+   * event scopes its auto-run to exactly these.
+   *
+   * Deliberately synchronous: batchFilesRef is updated before returning so
+   * the scoped run started in the same tick (conflict sweep → handleConvert)
+   * sees entries React hasn't committed yet.
+   */
+  const mergePathsIntoBatch = useCallback((paths: readonly unknown[]): number[] => {
+    const incoming = pathsToBatchFiles(paths);
+    if (incoming.length === 0) return [];
+    const current = batchFilesRef.current;
+    const appending = current.length > 0;
+    const known = new Set(current.flatMap((file) => (file ? [file.filePath] : [])));
+    const additions = incoming.filter((file) => {
+      if (known.has(file.filePath)) return false;
+      known.add(file.filePath);
+      return true;
+    });
+    if (additions.length === 0) return [];
+    if (!appending) {
+      // Same full reset a manual drop does; the setters below immediately
+      // re-populate what it cleared (it also disposes a lone preview).
+      resetConversionState();
+      setCurrentFilename(null);
+      setCurrentFileIndex(0);
+    }
+    const start = appending ? current.length : 0;
+    const merged = appending ? [...current, ...additions] : additions;
+    batchFilesRef.current = merged;
+    setBatchFiles(merged);
+    // Grow the outcome badges to cover the new rows (a replace starts from
+    // the empty array resetConversionState queued; an append keeps existing
+    // badges and adds pending slots).
+    setOutcomes((prev) => {
+      const grown: JobOutcome[] = appending ? [...prev] : [];
+      while (grown.length < merged.length) grown.push({ status: 'pending' });
+      return grown;
+    });
+    return additions.map((_, i) => start + i);
+  }, [resetConversionState]);
+
+  // OS-opened files (lane E's queue, lane G's delivery): pull the launch
+  // queue once and subscribe to later pushes. Both may carry the same paths
+  // on a cold start (push is a peek, pull is the drain) — the merge's path
+  // de-dup is the guard. No auto-convert: the user presses Convert.
+  useEffect(() => {
+    if (typeof window.electronAPI === 'undefined') return;
+    const mergeWithLog = (paths: string[]) => {
+      const added = mergePathsIntoBatch(paths);
+      if (added.length > 0) {
+        console.log(`Added ${added.length} OS-opened file(s) to the batch`);
+      }
+    };
+    const unsubscribe = window.electronAPI.onOpenFiles(mergeWithLog);
+    window.electronAPI.takeInitialFiles()
+      .then(mergeWithLog)
+      .catch((err: unknown) => {
+        console.warn('Failed to pull OS-opened files:', err);
+      });
+    return () => unsubscribe();
+  }, [mergePathsIntoBatch]);
+
   const handleRemoveImage = useCallback(() => {
     resetConversionState();
     setBatchFiles([]);
@@ -351,6 +451,29 @@ export default function App() {
         ? timestampedMarkdownName(stripExtension(job.filename))
         : target.mdName;
 
+    // Best-effort run log (lane G): one JSONL line per job that reaches a
+    // converted (abort-salvage partials included, flagged `partial`) or
+    // failed outcome; skipped jobs wrote nothing and are not logged. A
+    // history failure only warns — it must never change a job's outcome.
+    const logHistory = (
+      job: ConversionJob,
+      fields: Pick<ConversionHistoryEntry, 'output' | 'partial' | 'error'>,
+    ): void => {
+      window.electronAPI.appendHistory({
+        ts: new Date().toISOString(),
+        filename: job.filename,
+        kind: job.kind,
+        // Per-kind resolver, the same one the conversion ran through — an
+        // audio row under a split provider must not claim the vision model.
+        model: job.kind === 'audio'
+          ? resolveAudioSettings(config).model
+          : resolveVisionSettings(config).model,
+        ...fields,
+      }).catch((err: unknown) => {
+        console.warn(`Failed to record conversion history for ${job.filename}:`, err);
+      });
+    };
+
     // Live-preview focus (the rule is explained at the runPool call below):
     // exactly one job — the lowest-index RUNNING one — may touch the
     // streaming panel, the list highlight, or the page progress at a time,
@@ -391,7 +514,8 @@ export default function App() {
      */
     const writeAbortedPartial = async (job: ConversionJob, target: OutTarget, partial: string) => {
       const text = frontmatterFor(job) + partial + interruptedNotice();
-      await window.electronAPI.writeFile(joinOutPath(target.dir, targetNameFor(job, target)), text, {
+      const outputPath = joinOutPath(target.dir, targetNameFor(job, target));
+      await window.electronAPI.writeFile(outputPath, text, {
         exclusive: strategy !== 'overwrite',
       });
       // Authoritative final value for this file: cancels queued deltas first
@@ -400,10 +524,16 @@ export default function App() {
       // not overwrite the focused job's text.
       if (focus.index === job.index) setLiveOutputNow(text);
       setOutcomes((prev) => markOutcome(prev, job.index, { status: 'converted', partial: true }));
+      logHistory(job, { output: outputPath, partial: true });
     };
 
-    const jobs: ConversionJob[] = batchFiles.length > 0
-      ? batchFiles.flatMap((file, index) => (file
+    // Read through the ref, not the state closure: a watch-folder event
+    // appends entries and starts this scoped run in the SAME tick, before
+    // React has committed the new batchFiles (mirrors conflictStrategyRef —
+    // the manual paths arrive via effects well before any run starts).
+    const batch = batchFilesRef.current;
+    const jobs: ConversionJob[] = batch.length > 0
+      ? batch.flatMap((file, index) => (file
         ? [{
           filename: file.filename,
           kind: (file.fileType === 'audio' ? 'audio' : 'document') as FileKind,
@@ -469,7 +599,7 @@ export default function App() {
         partial: undefined,
       }));
     } else {
-      setOutcomes(createOutcomes(batchFiles.length > 0 ? batchFiles.length : currentFilename ? 1 : 0));
+      setOutcomes(createOutcomes(batch.length > 0 ? batch.length : currentFilename ? 1 : 0));
     }
     // Usage is run-wide now (see handleUsage): reset once here, not per file.
     setUsageInfo(null);
@@ -506,6 +636,7 @@ export default function App() {
         const message = err instanceof Error ? err.message : `Could not resolve an output path for ${job.filename}`;
         console.error(`Failed to resolve output path for ${job.filename}:`, err);
         setOutcomes((prev) => markOutcome(prev, job.index, { status: 'failed', error: message }));
+        logHistory(job, { error: message });
         hadFailure = true;
         return;
       }
@@ -627,6 +758,7 @@ export default function App() {
             exclusive: strategy !== 'overwrite',
           });
           setOutcomes((prev) => markOutcome(prev, job.index, { status: 'converted' }));
+          logHistory(job, { output: joinOutPath(target.dir, targetName) });
         } finally {
           // Free this file's pages the moment its work is done — success,
           // abort-return or failure alike — so a batch never accumulates one
@@ -653,6 +785,9 @@ export default function App() {
           } catch (writeErr: unknown) {
             console.error(`Failed to write partial output for ${job.filename}:`, writeErr);
             setOutcomes((prev) => markOutcome(prev, job.index, { status: 'failed', error: message }));
+            // The salvage write threw, so writeAbortedPartial logged nothing —
+            // this is the job's outcome line.
+            logHistory(job, { error: message });
             hadFailure = true;
           }
           return;
@@ -662,6 +797,7 @@ export default function App() {
         // string, so the status bar can show the run summary instead of
         // the last raw message.
         setOutcomes((prev) => markOutcome(prev, job.index, { status: 'failed', error: message }));
+        logHistory(job, { error: message });
         hadFailure = true;
       } finally {
         // Always free the running slot — and hand the preview to the lowest
@@ -716,7 +852,7 @@ export default function App() {
       setOutcomes((prev) => prev.map((o) => (o.status === 'running' ? { status: 'pending' as const } : o)));
     }
   }, [
-    config, batchFiles, outputFolder, currentFilename, currentSourcePath,
+    config, outputFolder, currentFilename, currentSourcePath,
     openPageSourceFromPath, handleStreamChunk, handleUsage, handleAudioProgress,
     setLiveOutputNow,
   ]);
@@ -756,8 +892,8 @@ export default function App() {
     retryIndicesRef.current = indices ?? null;
 
     const sources: Array<{ index: number; filename: string; sourcePath?: string }> =
-      batchFiles.length > 0
-        ? batchFiles.flatMap((f, i) => (f ? [{ index: i, filename: f.filename, sourcePath: f.filePath }] : []))
+      batchFilesRef.current.length > 0
+        ? batchFilesRef.current.flatMap((f, i) => (f ? [{ index: i, filename: f.filename, sourcePath: f.filePath }] : []))
         : currentFilename
           ? [{ index: 0, filename: currentFilename, sourcePath: currentSourcePath ?? undefined }]
           : [];
@@ -794,7 +930,122 @@ export default function App() {
     }
 
     await handleConvert(undefined, indices);
-  }, [config, outputFolder, batchFiles, currentFilename, currentSourcePath, handleConvert]);
+  }, [config, outputFolder, currentFilename, currentSourcePath, handleConvert]);
+
+  // ── Watch-folder auto-run (lane G) ───────────────────────────────────────
+  const watchFolderSetting = config?.watchFolder?.trim() || null;
+  // The indicator's condition: folder configured, somewhere to write, and
+  // the session neither stopped nor failed to start. (The watcher itself is
+  // owned by the main process; this mirrors when the effect above runs it.)
+  const watching = !!watchFolderSetting && !!outputFolder && !watchPaused && !watchStartError;
+  // One-line status note for the watch states the user must see: a watch
+  // with nowhere to write (silent, explained) or a watcher that failed to
+  // start. Stopped sessions need no note — the user just pressed Stop.
+  const watchNote = !watchFolderSetting
+    ? null
+    : watchStartError
+      ? `Watch folder failed: ${watchStartError}`
+      : (!outputFolder && !watchPaused)
+        ? 'Watch folder set — choose an output folder in Settings to auto-convert new files'
+        : null;
+
+  /**
+   * One scoped watch run: the same conflict-check → pool path as manual
+   * Convert, restricted to the indices the event just added. The active
+   * flag is cleared by the batchStatus transition below (the run actually
+   * finishing) or by dialog dismissal — a conflict surfaced by a watch run
+   * opens the very same modal, and the user's answer decides the run.
+   */
+  const startWatchRun = useCallback((indices: number[]) => {
+    watchRunActiveRef.current = true;
+    void runWithConflictCheck(indices).catch((err: unknown) => {
+      console.warn('Watch-folder run failed:', err);
+      watchRunActiveRef.current = false;
+    });
+  }, [runWithConflictCheck]);
+
+  /**
+   * `folder-files` handler: merge, then start a scoped run — or queue the
+   * indices if any run (watch- or user-started) is in flight. Queuing keeps
+   * the files visible in the batch list; nothing is lost, the drain effect
+   * below picks them up when the current run lands.
+   */
+  const handleFolderFiles = useCallback((paths: string[]) => {
+    const indices = mergePathsIntoBatch(paths);
+    if (indices.length === 0) return;
+    if (watchRunActiveRef.current || batchStatusRef.current === 'processing') {
+      watchQueueRef.current.push(...indices);
+      console.log(`Watch folder: ${indices.length} new file(s) queued — a run is already in progress`);
+      return;
+    }
+    startWatchRun(indices);
+  }, [mergePathsIntoBatch, startWatchRun]);
+
+  // Subscribe once with a ref hop so watcher events don't churn the IPC
+  // subscription every time a handler's identity changes.
+  const folderFilesHandlerRef = useRef(handleFolderFiles);
+  useEffect(() => {
+    folderFilesHandlerRef.current = handleFolderFiles;
+  }, [handleFolderFiles]);
+
+  useEffect(() => {
+    if (typeof window.electronAPI === 'undefined') return;
+    return window.electronAPI.onFolderFiles((paths) => folderFilesHandlerRef.current(paths));
+  }, []);
+
+  // Drain after a run lands (done/error — whether it was the watch run, a
+  // queued one, or a manual one; only one run can be in flight, so this is
+  // also the one-watch-run-at-a-time guarantee). The sync effect above has
+  // already mirrored batchStatus by the time this runs.
+  useEffect(() => {
+    if (batchStatus !== 'done' && batchStatus !== 'error') return;
+    watchRunActiveRef.current = false;
+    const queued = [...new Set(watchQueueRef.current)];
+    if (queued.length === 0) return;
+    watchQueueRef.current = [];
+    startWatchRun(queued);
+  }, [batchStatus, startWatchRun]);
+
+  // Watch session lifecycle: on while Settings has a watchFolder AND an
+  // outputFolder (a watch run with nowhere to write is a note, not a run),
+  // off when either goes away or the session Stop button paused it. The
+  // cancelled flag covers a re-run while watch-folder is still in flight:
+  // whichever watcher the main process ends up owning, the losing one
+  // closes itself.
+  useEffect(() => {
+    if (typeof window.electronAPI === 'undefined') return;
+    if (!watchFolderSetting || !outputFolder || watchPaused) return;
+    const api = window.electronAPI;
+    let replaced = false;
+    api.watchFolder(watchFolderSetting)
+      .then(() => {
+        if (replaced) {
+          void api.unwatchFolder().catch(() => {});
+          return;
+        }
+        setWatchStartError(null);
+      })
+      .catch((err: unknown) => {
+        if (replaced) return;
+        const message = err instanceof Error ? err.message : 'Failed to watch folder';
+        console.warn('Watch folder start failed:', err);
+        setWatchStartError(message);
+      });
+    return () => {
+      replaced = true;
+    };
+  }, [watchFolderSetting, outputFolder, watchPaused]);
+
+  // Pause this session only — never clear config.watchFolder (Settings owns
+  // it); the next Settings save or app restart resumes the watch.
+  const handleStopWatch = useCallback(() => {
+    setWatchPaused(true);
+    if (typeof window.electronAPI !== 'undefined') {
+      window.electronAPI.unwatchFolder().catch((err: unknown) => {
+        console.warn('Failed to stop watch folder:', err);
+      });
+    }
+  }, []);
 
   const handleConvertWithFolder = useCallback(
     () => runWithConflictCheck(),
@@ -814,6 +1065,9 @@ export default function App() {
       await saveConfig(savedConfig);
       setConfig(savedConfig);
       setShowConfig(false);
+      // A Settings save is the resume signal for a session StatusBar had
+      // paused (Stop never touches config.watchFolder itself).
+      setWatchPaused(false);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to save configuration');
     }
@@ -848,11 +1102,24 @@ export default function App() {
   }, [batchFiles, openPageSourceFromPath, replacePreview]);
 
   const dismissConflictDialog = useCallback(() => {
+    // Dismissing a watch run's dialog drops that run — its entries stay in
+    // the batch for a manual Convert — but events queued BEHIND the modal
+    // still deserve their shot, so drain them now: the modal is down and
+    // the batch is not processing (a dialog only ever opens pre-run).
+    const wasWatchRun = watchRunActiveRef.current;
+    watchRunActiveRef.current = false;
     setShowConflictDialog(false);
     conflictStrategyRef.current = null;
     retryIndicesRef.current = null;
     setExistingFiles([]);
-  }, []);
+    if (wasWatchRun) {
+      const queued = [...new Set(watchQueueRef.current)];
+      if (queued.length > 0) {
+        watchQueueRef.current = [];
+        startWatchRun(queued);
+      }
+    }
+  }, [startWatchRun]);
 
   // Esc dismisses the dialog, same as clicking the overlay. The listener only
   // exists while the dialog is up so it can't fire behind other UI.
@@ -1007,6 +1274,9 @@ export default function App() {
         onConvertWithFolder={handleConvertWithFolder}
         onRetryFailed={handleRetryFailed}
         onOpenFolder={handleOpenFolder}
+        watchingFolder={watching ? watchFolderSetting : null}
+        watchNote={watchNote}
+        onStopWatch={handleStopWatch}
       />
 
       {showConfig && (

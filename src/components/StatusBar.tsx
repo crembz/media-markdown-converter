@@ -22,6 +22,14 @@ interface StatusBarProps {
   showConflictDialog: boolean;
   activeModel: string | null;
   usageInfo: UsageInfo | null;
+  /** Folder the main process is watching this session (lane G); non-null
+   *  renders the 'Watching …' indicator + Stop. Settings owns the setting —
+   *  Stop pauses the watcher without clearing it. */
+  watchingFolder?: string | null;
+  /** One-line watch note (no output folder set, or the watcher failed to
+   *  start). Shown only when there is no error to show. */
+  watchNote?: string | null;
+  onStopWatch?: () => void;
   onConvertWithFolder: () => void;
   /** Re-run just the failed batch entries (R2); App wires it to
    *  retryableIndices(outcomes) through the conflict-check flow. */
@@ -110,6 +118,9 @@ function StatusBar({
   showConflictDialog,
   activeModel,
   usageInfo,
+  watchingFolder,
+  watchNote,
+  onStopWatch,
   onConvertWithFolder,
   onRetryFailed,
   onOpenFolder,
@@ -186,6 +197,18 @@ function StatusBar({
         </span>
       )}
 
+      {/* Lane G watch indicators — existing status-bar__model styling, no
+          new CSS; visual polish (spacing when several spans share the bar)
+          deferred to the docs/design pass. */}
+      {watchNote && !error && (
+        <span className="status-bar__model" title={watchNote}>{watchNote}</span>
+      )}
+      {watchingFolder && (
+        <span className="status-bar__model" title={`Watching ${watchingFolder} for new files`}>
+          Watching {watchingFolder.split(/[\\/]/).pop() || watchingFolder}
+        </span>
+      )}
+
       <div className="status-bar__actions">
         {!isProcessing && batchStatus !== 'processing' && (
           <button
@@ -194,6 +217,12 @@ function StatusBar({
             disabled={!hasConfig || !hasImage || (!outputFolder && !saveNextToSource) || batchStatus === 'done'}
           >
             Convert
+          </button>
+        )}
+
+        {watchingFolder && onStopWatch && (
+          <button className="btn-secondary" onClick={onStopWatch}>
+            Stop watching
           </button>
         )}
 

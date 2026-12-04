@@ -6,6 +6,7 @@
 // type-only declarations, so `import type` from the main and preload bundles
 // erases completely — nothing from src/ is pulled into those builds at
 // runtime.
+import type { FileKind } from './utils/fileKind';
 
 export type LLMProvider =
   | 'openai'
@@ -116,6 +117,38 @@ export interface AppConfig {
 
 export type MediaFileType = 'image' | 'pdf' | 'audio';
 
+/**
+ * One line of `<userData>/conversion-history.jsonl` — the append-only
+ * history log (lane G). Written once per job that reaches an outcome:
+ * converted (including abort-salvage partials, flagged `partial`) and
+ * failed; skipped jobs wrote nothing and are not logged. The main process
+ * validates and normalises every entry (`sanitizeHistoryEntry`,
+ * src/utils/pathGuards.ts) — renderer-side fields beyond these are
+ * dropped, free-text fields length-capped, and `output` must be a safe
+ * absolute path.
+ */
+export interface ConversionHistoryEntry {
+  /** ISO timestamp captured when the job reached its outcome (a
+   *  non-string is replaced with the handler's clock). */
+  ts: string;
+  /** Source filename as shown in the batch list. */
+  filename: string;
+  /** Which pipeline the job ran through — audio jobs may run on a
+   *  different provider/model than vision ones. */
+  kind: FileKind;
+  /** The model actually used for this job (per the same resolvers the
+   *  conversion itself uses), for audit trails under split providers. */
+  model?: string;
+  /** Absolute path of the `.md` that was written; absent when nothing
+   *  was written (a failed job). */
+  output?: string;
+  /** Abort-salvage write: partial streamed text, flagged with the
+   *  `interruptedNotice()` marker. */
+  partial?: boolean;
+  /** Failure reason for a failed job (capped in length by the handler). */
+  error?: string;
+}
+
 /** An entry in a multi-file batch, converted from disk by path. */
 export interface BatchFile {
   filePath: string;
@@ -161,4 +194,50 @@ export interface ElectronAPI {
    *  sending the whole recording across IPC as base64. */
   splitAudioFile(filePath: string, chunkSeconds: number): Promise<{ dir: string; files: string[] }>;
   cleanupTempDir(dirPath: string): Promise<void>;
+
+  // ── OS integration / watch folder / history (lane G) ────────────────────
+  // Channel names below are the wire protocol with electron/ipc/system.ts —
+  // byte-frozen like the rest of this surface.
+
+  /**
+   * Drain the main process's OS-opened-file queue (launch argv, a second
+   * instance's argv, macOS `open-file`). Returns absolute, extension-
+   * filtered paths oldest-first and CLEARS the queue — the only drain.
+   * The `onOpenFiles` push is a PEEK at the same queue, so the mount pull
+   * and an early push can carry the same paths; callers de-duplicate by
+   * path.
+   */
+  takeInitialFiles(): Promise<string[]>;
+  /**
+   * Subscribe to the `open-files` push: files queued after the page loaded
+   * (second instance / runtime open-file) plus one re-peek after every
+   * page load while the queue is non-empty. Payload is a peek — same
+   * de-dup caveat as `takeInitialFiles`. Returns the unsubscribe.
+   */
+  onOpenFiles(callback: (paths: string[]) => void): () => void;
+  /**
+   * Start watching `path` for new files (replacing any previous watch):
+   * the main process de-bounces events ~750ms, filters with
+   * `isWatchableNewFile` (supported extensions only — no dotfiles, no
+   * `.md`, no scanner/part-download temp files), stats + realpaths, and
+   * pushes only paths not already reported in this watch session on the
+   * `onFolderFiles` channel. Rejects if the folder can't be read.
+   */
+  watchFolder(path: string): Promise<void>;
+  /** Stop the current watch session (Settings owns `config.watchFolder` —
+   *  the in-app Stop control pauses the watcher without touching config). */
+  unwatchFolder(): Promise<void>;
+  /**
+   * Subscribe to batches of newly-appeared watch-folder paths (absolute,
+   * realpath'd, extension-filtered, de-duplicated per watch session).
+   * Returns the unsubscribe.
+   */
+  onFolderFiles(callback: (paths: string[]) => void): () => void;
+  /**
+   * Append one JSONL record to `<userData>/conversion-history.jsonl` —
+   * one line per converted (incl. partial salvage) or failed job, skips
+   * excluded. Best-effort by contract: callers must `.catch()` it; a
+   * history failure must never fail the job it describes.
+   */
+  appendHistory(entry: ConversionHistoryEntry): Promise<void>;
 }

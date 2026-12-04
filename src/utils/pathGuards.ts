@@ -12,6 +12,7 @@
 // to .md files, and reads to the media types the app actually opens.
 
 import { isAbsolute, normalize, resolve, sep } from 'path';
+import type { ConversionHistoryEntry } from '../types';
 import { MIME_TYPES } from './fileKind';
 
 export function assertSafePath(filePath: string, label: string): string {
@@ -60,4 +61,72 @@ export function assertCleanupTempTarget(dirPath: string, tempRoot: string): stri
   }
 
   return target;
+}
+
+/**
+ * Event filter for the watch folder (lane G). `fs.watch` fires for every
+ * create/rename in the directory — including the temp files scanner and
+ * download software leaves behind — so every event name passes through
+ * this pure gate before it is stat'd and forwarded: dotfiles ignored,
+ * extensions outside `READABLE_EXTENSIONS` ignored (which includes the
+ * app's own `.md` output in a fixed-folder watch setup — listed
+ * explicitly below so that intent survives any future table change), and
+ * part-download/scanner temp extensions ignored. Accepts a bare filename
+ * or a full path.
+ */
+const WATCH_IGNORED_EXTENSIONS = ['.md', '.tmp', '.part', '.partial', '.crdownload', '.download', '.filepart'];
+
+export function isWatchableNewFile(nameOrPath: string): boolean {
+  // Deliberately not node:path's basename(): the name arrives already
+  // split by the watcher, and split-on-both-separators keeps the helper
+  // usable from renderer-side code if the filter is ever reused there.
+  const base = nameOrPath.split(/[\\/]/).pop() ?? '';
+  if (!base || base.startsWith('.')) return false;
+  const lastDot = base.lastIndexOf('.');
+  if (lastDot <= 0) return false;
+  const ext = base.slice(lastDot).toLowerCase();
+  if (WATCH_IGNORED_EXTENSIONS.includes(ext)) return false;
+  return READABLE_EXTENSIONS.includes(ext);
+}
+
+/** Free-text caps for the history log: one JSONL line per job must not be
+ *  able to grow unbounded on a pathological LLM error body. */
+const HISTORY_CLIP_FILENAME = 500;
+const HISTORY_CLIP_MODEL = 300;
+const HISTORY_CLIP_ERROR = 2000;
+
+function clip(value: string, max: number): string {
+  return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
+}
+
+/**
+ * Validate and normalise one renderer-supplied history entry before it is
+ * appended to JSONL (IPC args are runtime data, not compiler-checked):
+ * `filename` and `kind` are required, `output` goes through the same
+ * absolute-and-traversal-free guard every other renderer path gets,
+ * unknown/blank fields are dropped, free text is length-capped, and a
+ * non-string `ts` is replaced with this process's clock. The returned
+ * object is exactly what gets serialised.
+ */
+export function sanitizeHistoryEntry(entry: unknown): ConversionHistoryEntry {
+  if (typeof entry !== 'object' || entry === null) {
+    throw new Error('append-history: entry must be an object');
+  }
+  const raw = entry as Partial<ConversionHistoryEntry>;
+  if (typeof raw.filename !== 'string' || !raw.filename) {
+    throw new Error('append-history: filename is required');
+  }
+  if (raw.kind !== 'document' && raw.kind !== 'audio') {
+    throw new Error('append-history: kind must be "document" or "audio"');
+  }
+  const clean: ConversionHistoryEntry = {
+    ts: typeof raw.ts === 'string' && raw.ts ? raw.ts : new Date().toISOString(),
+    filename: clip(raw.filename, HISTORY_CLIP_FILENAME),
+    kind: raw.kind,
+  };
+  if (typeof raw.model === 'string' && raw.model) clean.model = clip(raw.model, HISTORY_CLIP_MODEL);
+  if (typeof raw.output === 'string' && raw.output) clean.output = assertSafePath(raw.output, 'append-history');
+  if (raw.partial === true) clean.partial = true;
+  if (typeof raw.error === 'string' && raw.error) clean.error = clip(raw.error, HISTORY_CLIP_ERROR);
+  return clean;
 }
