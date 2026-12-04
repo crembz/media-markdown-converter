@@ -31,7 +31,11 @@
 // - validate() and the save payload assembly;
 // - the audioSupports gate as a JSX conditional — the audio hook must stay
 //   mounted when hidden, or a brief excursion to an audio-incapable provider
-//   would drop typed-but-unsaved audio credentials.
+//   would drop typed-but-unsaved audio credentials;
+// - the unsaved-changes guard (PLAN.md D3): the panel renders inside the
+//   native-<dialog> Modal, whose backdrop no longer dismisses (that click
+//   used to discard edits silently). Esc/Cancel on a dirty form instead
+//   surface an inline "Keep editing / Discard changes" confirmation.
 //
 // The inheritance rules themselves live in resolveAudioSettings
 // (services/providerDefaults) and are never re-implemented here. The one
@@ -50,7 +54,7 @@
 // explicit checkForUpdates()/updaterInfo() result. Seeding is .then()-style
 // and pushes only setState from callbacks, so the documented
 // set-state-in-effect warning count stays at its baseline.
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { AppConfig, UpdateStatusEvent, UpdaterInfo } from '../types';
 import { supportsAudio as providerSupportsAudio } from '../services/providerDefaults';
 import { fetchAvailableModels, fetchAudioCapableModels, fetchVisionCapableModels } from '../services/llm';
@@ -68,6 +72,7 @@ import {
 } from '../services/providerRecall';
 import { useProviderRecall } from '../hooks/useProviderRecall';
 import ProviderFields, { type ProviderFieldErrorKey } from './ProviderFields';
+import Modal from './Modal';
 
 type ConfigPanelProps = {
   config: AppConfig | null;
@@ -184,6 +189,22 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
   // downloaded state — the Restart button must stay clickable.
   const [installError, setInstallError] = useState<string | null>(null);
 
+  // ── Unsaved-changes guard (PLAN.md D3) ─────────────────────────────────
+  // The native dialog removed the click-outside dismissal that used to eat
+  // edits nobody agreed to lose, but Esc and Cancel can still discard the
+  // form. Every user mutation sets dirty; the single re-seed effect clears
+  // it (a fresh config is a clean form). While dirty, Esc/Cancel surfaces
+  // the inline confirmation below instead of closing — no window.confirm.
+  const [dirty, setDirty] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  // Focus follows the confirmation: each transition unmounts the button
+  // that held focus, which would otherwise drop it to <body> inside the
+  // open dialog. wasConfirmingRef keeps the mount pass from stealing focus
+  // away from showModal()'s own placement into the form.
+  const keepEditingRef = useRef<HTMLButtonElement>(null);
+  const cancelButtonRef = useRef<HTMLButtonElement>(null);
+  const wasConfirmingRef = useRef(false);
+
   // The provider the audio side effectively transcribes against: '__same__'
   // collapses onto the document provider. Every audio recall map write and
   // the save payload are keyed by THAT, never by the raw sentinel.
@@ -254,11 +275,17 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
     // for credentials that may no longer be on screen.
     setVisionTestResult(null);
     setAudioTestResult(null);
+    // The seeded values ARE the baseline: a freshly seeded form has nothing
+    // unsaved, and no discard confirmation should be showing. Same effect
+    // as every other reset above — no new set-state-in-effect site.
+    setDirty(false);
+    setConfirmDiscard(false);
   }, [config, seedDoc, seedAudio]);
 
   const handleProviderChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const next = e.target.value as AppConfig['provider'];
     setProvider(next);
+    setDirty(true);
     // Token bump + defaults-then-recall + list/error/manual resets in one
     // call (the defaults-then-recall order lives in resolveRecall).
     docRecall.recallFor(next);
@@ -278,6 +305,7 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
   const handleAudioProviderChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const next = e.target.value as AudioProviderChoice;
     setAudioProvider(next);
+    setDirty(true);
     // '__same__' means audio runs on the document provider, so that's the
     // provider whose recalled values apply. Credentials fall back to blank
     // (= inherit), the model to the provider's audio default.
@@ -292,6 +320,7 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
   };
 
   const handleVisionField = (field: 'apiKey' | 'model' | 'baseUrl', value: string) => {
+    setDirty(true);
     if (field === 'apiKey') {
       docRecall.setApiKey(value);
     } else if (field === 'baseUrl') {
@@ -303,12 +332,23 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
   };
 
   const handleVisionModelSelect = (value: string) => {
+    setDirty(true);
     docRecall.setManual(false);
     docRecall.commitModel(value);
     clearError('model');
   };
 
+  // The vision-only "use an API key" toggle changes the save payload, so it
+  // counts as an edit; the "Other..." manual toggle does NOT (neither the
+  // toggle nor a model-list fetch reaches toPatch() — only typed/selected
+  // values do), and neither is wrapped.
+  const handleVisionUseApiKey = (value: boolean) => {
+    setDirty(true);
+    docRecall.setUseApiKey(value);
+  };
+
   const handleAudioField = (field: 'apiKey' | 'model' | 'baseUrl', value: string) => {
+    setDirty(true);
     if (field === 'apiKey') {
       audioRecall.setApiKey(value);
     } else if (field === 'baseUrl') {
@@ -320,6 +360,7 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
   };
 
   const handleAudioModelSelect = (value: string) => {
+    setDirty(true);
     audioRecall.setManual(false);
     audioRecall.commitModel(value);
     clearError('audioModel');
@@ -411,20 +452,61 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
     });
   };
 
-  const handleClose = useCallback(() => {
-    setErrors({});
-    onClose();
-  }, [onClose]);
+  // Escape precedence, ONE decision tree behind both entry points Modal
+  // offers: `onEscapeKeyDown` (primary) and `onCancel` (backstop):
+  //   confirmation up → the safe answer: keep editing, dismiss the
+  //     confirmation;
+  //   dirty form      → preventDefault and raise the confirmation;
+  //   pristine form   → touch nothing — the native dismissal runs
+  //     (cancel → close → onClose), and the browser returns focus to the
+  //     Settings button.
+  // WHY keydown is primary: Chromium tracks a dismiss-pending per dialog —
+  // once a `cancel` event has been prevented, the NEXT Escape arrives as a
+  // NON-cancelable cancel, so preventDefault on the cancel event silently
+  // stops working and the third Esc closes the dialog out from under the
+  // confirmation (diagnosed in the D3 smoke run). Preventing the Escape
+  // KEYDOWN instead suppresses the cancel step before a cancel event ever
+  // dispatches, the counter never arms, and every guarded Esc stays
+  // guardable. The cancel path remains for AT-driven cancels, which never
+  // route through a keyboard event; a non-cancelable one there cannot be
+  // held — accepted for that path. The old window-level keydown listener
+  // stays gone: Modal owns the dialog-scoped listener.
+  const handleEscape = useCallback((event: Event) => {
+    if (confirmDiscard) {
+      event.preventDefault();
+      setConfirmDiscard(false);
+    } else if (dirty) {
+      event.preventDefault();
+      setConfirmDiscard(true);
+    }
+  }, [confirmDiscard, dirty]);
 
-  // Esc closes the panel, same as the overlay click and Cancel. The component
-  // is mounted only while the panel is open, so no open-state guard is needed.
+  const handleCancelClick = () => {
+    if (dirty) {
+      setConfirmDiscard(true);
+      return;
+    }
+    onClose();
+  };
+
+  // The explicit-discard path: the same terminal close the old overlay
+  // click performed, now reachable only through the confirmation. onClose
+  // unmounts the panel; Modal's teardown close() returns focus to the
+  // Settings button.
+  const handleDiscardClick = () => {
+    onClose();
+  };
+
+  // Focus follows the confirmation in and back out (see the refs above).
+  // focus() is not a setState, so this adds no set-state-in-effect site.
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') handleClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleClose]);
+    if (confirmDiscard) {
+      keepEditingRef.current?.focus();
+    } else if (wasConfirmingRef.current) {
+      cancelButtonRef.current?.focus();
+    }
+    wasConfirmingRef.current = confirmDiscard;
+  }, [confirmDiscard]);
 
   // Seed the Updates section once per panel open (the component mounts only
   // while Settings is open). .then()-style on purpose: a synchronous setState
@@ -519,6 +601,7 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
     const folder = await window.electronAPI.openDirectoryDialog();
     if (folder) {
       setOutputFolder(folder);
+      setDirty(true);
     }
   };
 
@@ -527,6 +610,7 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
     const folder = await window.electronAPI.openDirectoryDialog();
     if (folder) {
       setWatchFolder(folder);
+      setDirty(true);
     }
   };
 
@@ -591,9 +675,14 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
   };
 
   return (
-    <div className="config-overlay" onClick={handleClose}>
-      <div className="config-panel" onClick={(e) => e.stopPropagation()}>
-        <h2>LLM Configuration</h2>
+    <Modal
+      labelledBy="config-heading"
+      className="modal-dialog--settings"
+      onClose={onClose}
+      onCancel={handleEscape}
+      onEscapeKeyDown={handleEscape}
+    >
+        <h2 id="config-heading" className="modal-dialog__heading">LLM Configuration</h2>
 
         {/* Transient signal from the main process (PLAN.md R1): these saved
             credentials could not be decrypted, so load blanked only them and
@@ -628,7 +717,7 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
             }}
             revealKeyLabels={{ show: 'Show API key', hide: 'Hide API key' }}
             requiredUrlProviders={['openai-compatible', 'lmstudio', 'ollama']}
-            keyToggle={{ show: isLocalProvider, checked: docRecall.values.useApiKey, onChange: docRecall.setUseApiKey }}
+            keyToggle={{ show: isLocalProvider, checked: docRecall.values.useApiKey, onChange: handleVisionUseApiKey }}
             modelList={docRecall.list}
             fetching={docRecall.fetching}
             fetchError={docRecall.error}
@@ -655,7 +744,10 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
               className="config-textarea"
               rows={3}
               value={customInstructions}
-              onChange={(e) => setCustomInstructions(e.target.value)}
+              onChange={(e) => {
+                setCustomInstructions(e.target.value);
+                setDirty(true);
+              }}
               placeholder="Optional extra guidance for the vision model"
             />
             <span className="form-hint">
@@ -718,7 +810,10 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
                 className="config-textarea"
                 rows={3}
                 value={audioCustomInstructions}
-                onChange={(e) => setAudioCustomInstructions(e.target.value)}
+                onChange={(e) => {
+                  setAudioCustomInstructions(e.target.value);
+                  setDirty(true);
+                }}
                 placeholder="Optional extra guidance for the transcription model"
               />
               <span className="form-hint">
@@ -753,7 +848,10 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
                   <button
                     type="button"
                     className="btn-clear"
-                    onClick={() => setOutputFolder('')}
+                    onClick={() => {
+                      setOutputFolder('');
+                      setDirty(true);
+                    }}
                   >
                     Clear
                   </button>
@@ -767,7 +865,10 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
             <select
               id="outputMode"
               value={outputMode}
-              onChange={(e) => setOutputMode(e.target.value === 'source' ? 'source' : 'fixed')}
+              onChange={(e) => {
+                setOutputMode(e.target.value === 'source' ? 'source' : 'fixed');
+                setDirty(true);
+              }}
             >
               <option value="fixed">Fixed output folder</option>
               <option value="source">Next to each source file</option>
@@ -801,7 +902,10 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
                   <button
                     type="button"
                     className="btn-clear"
-                    onClick={() => setWatchFolder('')}
+                    onClick={() => {
+                      setWatchFolder('');
+                      setDirty(true);
+                    }}
                   >
                     Clear
                   </button>
@@ -821,8 +925,11 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
             <label className="config-checkbox">
               <input
                 type="checkbox"
-                checked={frontmatterEnabled}
-                onChange={(e) => setFrontmatterEnabled(e.target.checked)}
+                  checked={frontmatterEnabled}
+                  onChange={(e) => {
+                    setFrontmatterEnabled(e.target.checked);
+                    setDirty(true);
+                  }}
               />
               Add YAML frontmatter to saved files
             </label>
@@ -832,7 +939,10 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
                   type="checkbox"
                   checked={frontmatterSource}
                   disabled={!frontmatterEnabled}
-                  onChange={(e) => setFrontmatterSource(e.target.checked)}
+                  onChange={(e) => {
+                    setFrontmatterSource(e.target.checked);
+                    setDirty(true);
+                  }}
                 />
                 Source filename
               </label>
@@ -841,7 +951,10 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
                   type="checkbox"
                   checked={frontmatterModel}
                   disabled={!frontmatterEnabled}
-                  onChange={(e) => setFrontmatterModel(e.target.checked)}
+                  onChange={(e) => {
+                    setFrontmatterModel(e.target.checked);
+                    setDirty(true);
+                  }}
                 />
                 Model used
               </label>
@@ -850,7 +963,10 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
                   type="checkbox"
                   checked={frontmatterDate}
                   disabled={!frontmatterEnabled}
-                  onChange={(e) => setFrontmatterDate(e.target.checked)}
+                  onChange={(e) => {
+                    setFrontmatterDate(e.target.checked);
+                    setDirty(true);
+                  }}
                 />
                 Conversion date
               </label>
@@ -927,15 +1043,35 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
         </section>
 
         <div className="config-actions">
-          <button type="button" className="btn-cancel" onClick={handleClose}>
-            Cancel
-          </button>
-          <button type="button" className="btn-save" onClick={handleSave}>
-            Save
-          </button>
+          {confirmDiscard ? (
+            // Unsaved edits: Esc/Cancel asks HERE, inside the dialog —
+            // never window.confirm. "Keep editing" is the safe default and
+            // receives focus; a second Esc means the same thing.
+            <div className="config-discard" role="alert">
+              <span className="config-discard__text">You have unsaved changes.</span>
+              <button
+                type="button"
+                ref={keepEditingRef}
+                className="btn-cancel"
+                onClick={() => setConfirmDiscard(false)}
+              >
+                Keep editing
+              </button>
+              <button type="button" className="btn-danger" onClick={handleDiscardClick}>
+                Discard changes
+              </button>
+            </div>
+          ) : (
+            <>
+              <button type="button" ref={cancelButtonRef} className="btn-cancel" onClick={handleCancelClick}>
+                Cancel
+              </button>
+              <button type="button" className="btn-save" onClick={handleSave}>
+                Save
+              </button>
+            </>
+          )}
         </div>
-      </div>
-
-    </div>
+    </Modal>
   );
 }

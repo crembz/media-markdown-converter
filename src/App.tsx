@@ -24,6 +24,7 @@ import StatusBar from './components/StatusBar';
 import ConfigPanel from './components/ConfigPanel';
 import LiveOutputPanel from './components/LiveOutputPanel';
 import BatchFileList from './components/BatchFileList';
+import Modal from './components/Modal';
 
 type ConflictStrategy = 'rename' | 'overwrite' | 'skip';
 
@@ -48,6 +49,38 @@ interface ConversionJob {
    *  (e.g. clipboard-style drops). Lets long audio be split by path instead
    *  of shipping its base64 body across IPC. */
   sourcePath?: string;
+}
+
+/**
+ * Groups the conflict sweep's full output paths by directory so the dialog
+ * can name each folder once and list bare basenames under it (PLAN.md D3),
+ * instead of repeating the entire path per file. A 'source'-mode batch
+ * scattered across directories yields one group per directory; the common
+ * fixed-folder case is a single group. Both separators are understood —
+ * joinOutPath joins with '/', but Windows-sourced directories arrive with
+ * '\\'.
+ */
+function groupConflictPaths(paths: readonly string[]): Array<{ dir: string; names: string[] }> {
+  const groups = new Map<string, string[]>();
+  for (const fullPath of paths) {
+    const cut = Math.max(fullPath.lastIndexOf('/'), fullPath.lastIndexOf('\\'));
+    let dir: string;
+    let name: string;
+    if (cut === -1) {
+      dir = '';
+      name = fullPath;
+    } else {
+      const sep = fullPath.charAt(cut);
+      dir = cut === 0 ? sep : fullPath.slice(0, cut);
+      // Drive roots survive as "C:\" — "C:" alone reads like a typo.
+      if (/^[a-zA-Z]:$/.test(dir)) dir += sep;
+      name = fullPath.slice(cut + 1);
+    }
+    const bucket = groups.get(dir);
+    if (bucket) bucket.push(name);
+    else groups.set(dir, [name]);
+  }
+  return Array.from(groups, ([dir, names]) => ({ dir, names }));
 }
 
 export default function App() {
@@ -1197,17 +1230,6 @@ export default function App() {
     }
   }, [startWatchRun]);
 
-  // Esc dismisses the dialog, same as clicking the overlay. The listener only
-  // exists while the dialog is up so it can't fire behind other UI.
-  useEffect(() => {
-    if (!showConflictDialog) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') dismissConflictDialog();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showConflictDialog, dismissConflictDialog]);
-
   const startWithStrategy = useCallback((strategy: ConflictStrategy) => {
     conflictStrategyRef.current = strategy;
     setShowConflictDialog(false);
@@ -1227,6 +1249,13 @@ export default function App() {
   // StatusBar summary numbers derived from the outcomes (R2) instead of the
   // retired per-counter setters.
   const totals = useMemo(() => outcomeTotals(outcomes), [outcomes]);
+
+  // Conflict dialog display only (D3): basenames grouped under one folder
+  // line per affected directory. The strategy machinery keeps reading the
+  // raw full-path existingFiles list (and conflictStrategyRef /
+  // retryIndicesRef) exactly as before — handleConvert runs from
+  // startWithStrategy and must see the refs, not fresh state.
+  const conflictGroups = useMemo(() => groupConflictPaths(existingFiles), [existingFiles]);
 
   // Which model is/will be used for whatever's currently loaded. With the
   // audio-provider split this has to come from the same resolvers the
@@ -1370,31 +1399,41 @@ export default function App() {
       )}
 
       {showConflictDialog && (
-        <div className="overlay" onClick={dismissConflictDialog}>
-          <div className="modal conflict-dialog" onClick={(e) => e.stopPropagation()}>
-            <h2 className="conflict-dialog__title">Existing files found</h2>
-            <p className="conflict-dialog__text">
-              The following output files already exist:
-            </p>
-            <ul className="conflict-dialog__list">
-              {existingFiles.map(f => (
-                <li key={f} className="conflict-dialog__file">{f}</li>
-              ))}
-            </ul>
-            <p className="conflict-dialog__question">How would you like to proceed?</p>
-            <div className="conflict-dialog__actions">
-              <button className="btn-secondary" onClick={() => startWithStrategy('skip')}>
-                Skip existing files
-              </button>
-              <button className="btn-primary" onClick={() => startWithStrategy('overwrite')}>
-                Overwrite existing
-              </button>
-              <button className="btn-secondary" onClick={() => startWithStrategy('rename')}>
-                Rename &amp; process
-              </button>
+        // Native modal (PLAN.md D3): Esc dismisses exactly like the old
+        // overlay click did — the platform fires close and Modal relays it
+        // to dismissConflictDialog (the unmount teardown close is NOT
+        // relayed, so strategy buttons never trigger the watch-drain side
+        // effects). Initial focus lands on "Rename & process" — the primary
+        // action and the least destructive option (decision point 1);
+        // Overwrite is the styled destructive choice.
+        <Modal labelledBy="conflict-heading" className="conflict-dialog" onClose={dismissConflictDialog}>
+          <h2 id="conflict-heading" className="conflict-dialog__title">Existing files found</h2>
+          <p className="conflict-dialog__text">
+            The following output files already exist:
+          </p>
+          {conflictGroups.map((group) => (
+            <div key={group.dir} className="conflict-dialog__group">
+              <p className="conflict-dialog__folder">In {group.dir || '/'}:</p>
+              <ul className="conflict-dialog__list">
+                {group.names.map((name) => (
+                  <li key={name} className="conflict-dialog__file">{name}</li>
+                ))}
+              </ul>
             </div>
+          ))}
+          <p className="conflict-dialog__question">How would you like to proceed?</p>
+          <div className="conflict-dialog__actions">
+            <button type="button" className="btn-secondary" onClick={() => startWithStrategy('skip')}>
+              Skip existing files
+            </button>
+            <button type="button" className="btn-danger" onClick={() => startWithStrategy('overwrite')}>
+              Overwrite existing
+            </button>
+            <button type="button" className="btn-primary" autoFocus onClick={() => startWithStrategy('rename')}>
+              Rename &amp; process
+            </button>
           </div>
-        </div>
+        </Modal>
       )}
     </div>
   );

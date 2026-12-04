@@ -123,7 +123,59 @@ test('open-with png → Convert → mock markdown written to output folder', asy
   await expect(window.locator('.batch-file__badge--converted')).toBeVisible();
   await expect(window.locator('.status-bar__usage').first()).toContainText(String(MOCK_USAGE.total_tokens));
 
+  // 5. D3 acceptance: Settings opens as a real native modal dialog. The
+  // platform put focus inside the <dialog>, and the background (window
+  // controls included) is inert — a Tab sweep can never escape.
+  await window.getByRole('button', { name: 'Settings', exact: true }).click();
+  const settingsDialog = window.getByRole('dialog', { name: 'LLM Configuration' });
+  await expect(settingsDialog).toBeVisible();
+  const focusInsideDialog = () => window.evaluate(() => {
+    const dialog = document.querySelector('dialog[open]');
+    const active = document.activeElement;
+    return !!dialog && !!active && dialog.contains(active);
+  });
+  await expect
+    .poll(focusInsideDialog, { message: 'document.activeElement never moved inside the dialog' })
+    .toBe(true);
+
+  // 30 tabs is more than the Settings form's focusable count, so the sweep
+  // covers the wrap-around; every single press must land inside the dialog.
+  for (let tab = 1; tab <= 30; tab++) {
+    await window.keyboard.press('Tab');
+    expect(await focusInsideDialog(), `Tab #${tab} escaped the dialog into the inert background`).toBe(true);
+  }
+  const onWindowControl = await window.evaluate(
+    () => !!document.activeElement?.closest('.window-controls'),
+  );
+  expect(onWindowControl, 'focus reached the window controls behind the scrim').toBe(false);
+
+  // 6. D3: Esc on a pristine form closes (native close; focus returns to
+  // the Settings button). Esc with unsaved edits is intercepted — the
+  // inline confirmation appears, and a second Esc means "keep editing",
+  // never a sneaky discard; closing requires the explicit Discard.
+  await window.keyboard.press('Escape');
+  await expect(settingsDialog).toHaveCount(0);
+  const refocused = await window.evaluate(() => document.activeElement?.textContent ?? null);
+  expect(refocused, 'focus was not returned to the Settings button').toBe('Settings');
+
+  await window.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(settingsDialog).toBeVisible();
+  await window.locator('#customInstructions').fill('draft note');
+  await window.keyboard.press('Escape');
+  await expect(settingsDialog, 'Esc discarded unsaved edits without asking').toBeVisible();
+  const discardButton = settingsDialog.getByRole('button', { name: 'Discard changes' });
+  await expect(settingsDialog.getByRole('button', { name: 'Keep editing' })).toBeVisible();
+  await expect(discardButton).toBeVisible();
+  await window.keyboard.press('Escape'); // confirmation down — the edit survives
+  await expect(discardButton).toHaveCount(0);
+  await expect(window.locator('#customInstructions')).toHaveValue('draft note');
+  await window.keyboard.press('Escape'); // confirmation back up
+  await expect(discardButton).toBeVisible();
+  await discardButton.click();
+  await expect(settingsDialog).toHaveCount(0);
+
   // One request reached the mock for the completion (models route is unused
-  // unless Settings is opened — it exists for parity/manual runs).
+  // unless Settings is opened — it exists for parity/manual runs). The
+  // Settings visits above fetch nothing on their own, so still exactly 1.
   expect(state.mock.chatRequests()).toBe(1);
 });

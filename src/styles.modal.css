@@ -1,0 +1,195 @@
+/* ── Modal dialogs (PLAN.md D3) ───────────────────────────────────────────
+   Styles for the native-<dialog> primitive that replaced the Settings
+   `.config-overlay`/`.config-panel` and conflict `.overlay`/`.modal` div
+   pairs. Deliberately NOT in styles.css (D5 owns that file's dead-rule
+   sweep; the call-site swap made the legacy dialog rules dead — inventory
+   in .opencode/tmp/frontend-d3-dialogs.md). Follows the styles.preview.css
+   precedent: component-owned, imported by src/components/Modal.tsx.
+
+   CSS order: main.tsx imports './App' BEFORE './styles.css', so this file
+   lands EARLIER in the bundle than styles.css. Same-specificity clashes
+   with styles.css would therefore lose — so nothing here re-declares an
+   existing styles.css class; every rule lives in this lane's own BEM
+   blocks (`modal-dialog`, `config-discard`, and new `conflict-dialog__*`
+   elements). Colours follow the C4 rule: :root tokens and color-mix()
+   only — no literals, no rgba(), no !important, no inline styles. */
+
+/* Panel chrome — visual parity with the legacy `.modal` (the conflict
+   dialog's old skin). The global `* { margin: 0; padding: 0 }` reset
+   cancels the UA stylesheet's `margin: auto` on open dialogs, so the
+   centering margin must be restated here or a modal sticks to the top. */
+.modal-dialog {
+  margin: auto;
+  width: 90%;
+  max-width: 31.25rem;
+  max-height: 80vh;
+  overflow: auto;
+  padding: 2rem;
+  background: linear-gradient(135deg, var(--bg), var(--chrome));
+  color: var(--text);
+  border: 1px solid var(--surface);
+  border-radius: 16px;
+  box-shadow: 0 24px 80px var(--shadow-color);
+  /* Enter/exit pair (Chromium 156: @starting-style + allow-discrete are
+     available). `overlay` and `display` are discrete properties — the
+     allow-discrete behaviour keeps the box alive through the exit
+     transition when the close is native (Esc). When the parent instead
+     unmounts the dialog (Save, Cancel, conflict strategy buttons) the node
+     goes with the commit and the exit reads as instant — exactly what the
+     old keyframe-only overlays did. Durations mirror the retired
+     fadeIn/slideUp animations. */
+  opacity: 0;
+  transform: translateY(1.25rem);
+  transition:
+    opacity 0.2s ease,
+    transform 0.25s ease,
+    overlay 0.25s ease allow-discrete,
+    display 0.25s ease allow-discrete;
+}
+
+.modal-dialog[open] {
+  opacity: 1;
+  transform: none;
+}
+
+/* First painted frame of an opening dialog — without this the browser
+   would render [open] values immediately and no enter transition would
+   run. */
+@starting-style {
+  .modal-dialog[open] {
+    opacity: 0;
+    transform: translateY(1.25rem);
+  }
+}
+
+/* The platform's own backdrop element (replaces both old scrim divs).
+   --scrim is the shared dialog-overlay token; the blur carried over from
+   the legacy `.overlay` (the Settings scrim was unblurred — harmonised
+   here, one dialog family now). */
+.modal-dialog::backdrop {
+  background-color: var(--scrim);
+  backdrop-filter: blur(4px);
+  opacity: 0;
+  transition:
+    opacity 0.2s ease,
+    overlay 0.2s ease allow-discrete,
+    display 0.2s ease allow-discrete;
+}
+
+.modal-dialog[open]::backdrop {
+  opacity: 1;
+}
+
+@starting-style {
+  .modal-dialog[open]::backdrop {
+    opacity: 0;
+  }
+}
+
+/* Settings skin — parity with the legacy `.config-panel` (flat --bg,
+   tighter radius, no border, its own elevation). */
+.modal-dialog--settings {
+  width: 26.25rem;
+  max-width: 90vw;
+  max-height: 90vh;
+  overflow-y: auto;
+  padding: 2rem;
+  background: var(--bg);
+  border: none;
+  border-radius: 12px;
+  box-shadow: 0 8px 32px var(--shadow-color);
+}
+
+/* The h2 every Modal is named by (aria-labelledby). Mirrors the retired
+   `.config-panel h2` rule; the conflict dialog keeps its own
+   .conflict-dialog__title. */
+.modal-dialog__heading {
+  margin: 0 0 1.5rem;
+  font-size: 1.25rem;
+  color: var(--text);
+}
+
+/* ── Conflict dialog content additions (D3) ───────────────────────────────
+   One folder line per group of basenames instead of a full path per file;
+   a 'source'-mode batch scattered across directories renders one group per
+   directory. The pre-existing conflict-dialog__* rules stay in styles.css.
+   D5/D17 may fold these into the conflict block's home. */
+.conflict-dialog__group + .conflict-dialog__group {
+  margin-top: 0.75rem;
+}
+
+.conflict-dialog__folder {
+  margin-bottom: 0.25rem;
+  font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+/* D1's nowrap/flex rule covers .btn-secondary/.btn-primary; the
+   destructive "Overwrite existing" became .btn-danger (Decision point 1),
+   which that selector does not name. Element-scoped so every strategy
+   button keeps the same geometry. */
+.conflict-dialog__actions > button {
+  flex: 1;
+  min-width: 7.5rem;
+  white-space: nowrap;
+}
+
+/* ── Settings unsaved-changes confirmation (D3) ──────────────────────────
+   Esc/Cancel with a dirty form surfaces this inline inside the dialog
+   (never window.confirm); "Keep editing" and "Discard changes" reuse the
+   panel's .btn-cancel / the app's .btn-danger. */
+.config-discard {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  width: 100%;
+}
+
+.config-discard__text {
+  margin-right: auto;
+  font-size: 0.85rem;
+  color: var(--warning);
+}
+
+/* ── Narrow windows (parity with the retired responsive blocks) ──────────
+   D5 replaces these breakpoints with one tied to D4's minimum. */
+@media (max-width: 768px) {
+  .modal-dialog,
+  .modal-dialog--settings {
+    width: 95%;
+    padding: 1.5rem;
+  }
+}
+
+@media (max-width: 480px) {
+  .modal-dialog,
+  .modal-dialog--settings {
+    width: 100vw;
+    max-width: 100vw;
+    border-radius: 0;
+    padding: 1rem;
+  }
+}
+
+/* ── Reduced motion (D1 contract, same philosophy as its styles.css block) ─
+   Dialogs appear in place: the slide is motion and goes, the opacity fade
+   is colour-only and stays. Explicit overrides, no !important. */
+@media (prefers-reduced-motion: reduce) {
+  .modal-dialog {
+    transform: none;
+    transition:
+      opacity 0.2s ease,
+      overlay 0.2s ease allow-discrete,
+      display 0.2s ease allow-discrete;
+  }
+
+  @starting-style {
+    .modal-dialog[open] {
+      transform: none;
+    }
+  }
+}
