@@ -1,15 +1,19 @@
 import React, { memo, useEffect, useRef, useState } from 'react';
 import { estimateCost, UsageInfo } from '../services/llm';
-import { formatShortcut, isDarwin } from '../utils/platformGlyphs';
 import { formatWallClock, watchRunText, type WatchRunSummary } from '../utils/runSummary';
 
 interface StatusBarProps {
   isProcessing: boolean;
   error: string | null;
-  onConvert: () => void;
-  onAbort: () => void;
   hasImage: boolean;
-  hasConfig: boolean;
+  /**
+   * D11: true only when the effective config came from a real source — the
+   * env block or a saved config.json. The old `hasConfig` meant "loadConfig
+   * returned an object", which the defaults fallback made ALWAYS true, so the
+   * 'Configure your LLM provider' branch below was dead code; App now derives
+   * this from loadConfig's reported source.
+   */
+  configured: boolean;
   convertingPage: { current: number; total: number } | null;
   isAudio: boolean;
   /** Live ffmpeg split state for the focused audio job (App-owned, fed by
@@ -47,10 +51,6 @@ interface StatusBarProps {
    *  nothing. */
   lastAutoRun?: WatchRunSummary | null;
   onStopWatch?: () => void;
-  onConvertWithFolder: () => void;
-  /** Re-run just the failed batch entries (R2); App wires it to
-   *  retryableIndices(outcomes) through the conflict-check flow. */
-  onRetryFailed: () => void;
   onOpenFolder: () => void;
 }
 
@@ -157,12 +157,18 @@ function Spinner(): React.ReactElement {
   );
 }
 
+/**
+ * The status bar: the run's status text on the left; the model/usage, watch,
+ * split-progress and elapsed pills plus the summary on the right. D11 moved
+ * the primary Convert action (and with it Abort and Retry-failed) out to the
+ * CommandBar above the content — what remains here is readouts plus the two
+ * contextual secondary controls (Stop watching, Open output folder).
+ */
 function StatusBar({
   isProcessing,
   error,
-  onAbort,
   hasImage,
-  hasConfig,
+  configured,
   convertingPage,
   isAudio,
   audioSplit,
@@ -181,19 +187,12 @@ function StatusBar({
   watchNote,
   lastAutoRun,
   onStopWatch,
-  onConvertWithFolder,
-  onRetryFailed,
   onOpenFolder,
 }: StatusBarProps): React.ReactElement {
   // 'source' mode with no folder set writes each .md next to its own source
-  // file, so the folder requirement (button + ready text) drops away — the
-  // mirror of App's handleConvert / runWithConflictCheck gates.
+  // file, so the folder requirement (ready text) drops away — the mirror of
+  // App's handleConvert / runWithConflictCheck gates.
   const saveNextToSource = outputMode === 'source';
-  // D6: the Convert button's tooltip names its global shortcut (App's
-  // window-level keydown listener fires the same handleConvertWithFolder
-  // entry) with the platform's glyph — ⌘Enter on macOS, Ctrl+Enter
-  // elsewhere. Platform never changes at runtime.
-  const isMac = isDarwin(window.electronAPI?.platform);
   // Every branch below assigns both, so no initialiser is needed — the `''`
   // one was dead in every path.
   let statusClass: string;
@@ -223,7 +222,11 @@ function StatusBar({
       ? 'Done — no files converted'
       : `Error — ${filesConverted} of ${totalFiles} files converted`);
     statusClass = batchStatus === 'done' ? 'status-done' : 'status-error';
-  } else if (!hasConfig) {
+  } else if (!configured) {
+    // D11: this branch used to be DEAD — `hasConfig` tested the config object,
+    // which the defaults fallback always returned. App now passes `configured`
+    // (loadConfig source 'environment' or 'file' only), so a first run really
+    // does land here, matching the setup state in the content area.
     statusContent = 'Configure your LLM provider to begin';
     statusClass = '';
   } else if (!hasImage) {
@@ -308,27 +311,13 @@ function StatusBar({
       )}
       {(isProcessing || batchStatus === 'processing') && <ElapsedClock key={runId ?? 0} />}
 
+      {/* D11: no primary action here anymore — Convert/Abort/Retry live in
+          the CommandBar above the content. What remains are the two
+          contextual secondary controls, tied to the readouts beside them. */}
       <div className="status-bar__actions">
-        {!isProcessing && batchStatus !== 'processing' && (
-          <button
-            className="btn-primary"
-            onClick={onConvertWithFolder}
-            disabled={!hasConfig || !hasImage || (!outputFolder && !saveNextToSource) || batchStatus === 'done'}
-            title={`Convert (${formatShortcut(isMac, 'Enter')})`}
-          >
-            Convert
-          </button>
-        )}
-
         {watchingFolder && onStopWatch && (
           <button className="btn-secondary" onClick={onStopWatch}>
             Stop watching
-          </button>
-        )}
-
-        {(batchStatus === 'done' || batchStatus === 'error') && filesFailed > 0 && (
-          <button className="btn-secondary" onClick={onRetryFailed}>
-            Retry {filesFailed} failed
           </button>
         )}
 
@@ -338,15 +327,6 @@ function StatusBar({
             onClick={onOpenFolder}
           >
             Open Output Folder
-          </button>
-        )}
-
-        {isProcessing && (
-          <button
-            className="btn-danger"
-            onClick={onAbort}
-          >
-            Abort
           </button>
         )}
       </div>

@@ -46,7 +46,7 @@ describe('loadConfig — file branch passthrough of the Settings-only fields', (
       appearance: 'light',
     });
 
-    const config = await loadConfig();
+    const { config } = await loadConfig();
 
     expect(config?.customInstructions).toBe('Render tables as markdown tables.');
     expect(config?.audioCustomInstructions).toBe('The interviewer is called Mara.');
@@ -63,7 +63,7 @@ describe('loadConfig — file branch passthrough of the Settings-only fields', (
   it('leaves all four undefined when an older config.json has none (zero migration)', async () => {
     stubFileConfig({ provider: 'openai', model: 'gpt-4o' });
 
-    const config = await loadConfig();
+    const { config } = await loadConfig();
 
     // Not '', not 'fixed', not { enabled: false }: every reader treats
     // undefined as "today's behavior", so normalising here would turn "unset"
@@ -81,7 +81,7 @@ describe('loadConfig — file branch passthrough of the Settings-only fields', (
   it('hands a partial frontmatter object back untouched — no field defaults injected', async () => {
     stubFileConfig({ provider: 'openai', frontmatter: { enabled: true } });
 
-    const config = await loadConfig();
+    const { config } = await loadConfig();
 
     expect(config?.frontmatter).toEqual({ enabled: true });
   });
@@ -92,7 +92,7 @@ describe('loadConfig — file branch passthrough of the Settings-only fields', (
     // a hand-edited config.json value is never rewritten on the way in.
     stubFileConfig({ provider: 'openai', customInstructions: '' });
 
-    const config = await loadConfig();
+    const { config } = await loadConfig();
 
     expect(config?.customInstructions).toBe('');
   });
@@ -100,7 +100,7 @@ describe('loadConfig — file branch passthrough of the Settings-only fields', (
   it('does not disturb the pre-existing file-branch fields', async () => {
     stubFileConfig({ provider: 'openai', outputMode: 'source' });
 
-    const config = await loadConfig();
+    const { config } = await loadConfig();
 
     expect(config?.provider).toBe('openai');
     expect(config?.outputFolder).toBe('');
@@ -124,7 +124,7 @@ describe('loadConfig — env branch omits the Settings-only fields', () => {
       appearance: 'dark',
     });
 
-    const config = await loadConfig();
+    const { config } = await loadConfig();
 
     expect(loadConfigIpc).not.toHaveBeenCalled();
     // Omitted outright, not present-and-undefined: the env object is the same
@@ -142,7 +142,7 @@ describe('loadConfig — no usable config', () => {
   it('provider defaults carry none of the four fields', async () => {
     stubFileConfig(null);
 
-    const config = await loadConfig();
+    const { config } = await loadConfig();
 
     expect(config?.provider).toBe('openai');
     expect(config?.customInstructions).toBeUndefined();
@@ -155,13 +155,87 @@ describe('loadConfig — no usable config', () => {
 
   it('returns null (not defaults) when there is no electronAPI at all', async () => {
     // The "no config to read" signal: App keeps config null and ConfigPanel
-    // seeds provider defaults itself, while a missing/corrupt FILE (the stub
-    // above) falls through to getDefaultConfig here. Neither shape carries
-    // any of the new fields.
+    // seeds the first offered provider itself, while a missing/corrupt FILE
+    // (the stub above) falls through to getDefaultConfig here. Neither shape
+    // carries any of the new fields.
     vi.stubGlobal('window', {});
 
-    const config = await loadConfig();
+    const { config } = await loadConfig();
 
     expect(config).toBeNull();
+  });
+});
+
+// D11: provenance. The precedence rules above are pinned elsewhere; this
+// suite pins the ADDITIVE `source` field they resolve to, because the whole
+// first-run setup state keys off distinguishing 'defaults' from 'file'/'environment'.
+describe('loadConfig — source reporting', () => {
+  it('reports the defaults fallback when the file read yields nothing', async () => {
+    stubFileConfig(null);
+
+    const { source } = await loadConfig();
+
+    // Defaults is still a usable object (the app must run once configured
+    // fields exist) — it just was never chosen by anyone.
+    expect(source).toBe('defaults');
+  });
+
+  it('reports defaults (with a null config) when there is no electronAPI at all', async () => {
+    vi.stubGlobal('window', {});
+
+    const { config, source } = await loadConfig();
+
+    expect(config).toBeNull();
+    expect(source).toBe('defaults');
+  });
+
+  it('reports environment when the env block wins with no saved file', async () => {
+    vi.stubEnv('VITE_LLM_PROVIDER', 'openai-compatible');
+    vi.stubEnv('VITE_LLM_MODEL', 'env-model');
+    vi.stubEnv('VITE_LLM_API_KEY', 'env-key');
+    stubFileConfig(null);
+
+    const { config, source } = await loadConfig();
+
+    expect(source).toBe('environment');
+    expect(config?.provider).toBe('openai-compatible');
+    expect(config?.model).toBe('env-model');
+  });
+
+  it('reports file for a saved config.json with no env block', async () => {
+    stubFileConfig({ provider: 'lmstudio', model: 'qwen' });
+
+    const { config, source } = await loadConfig();
+
+    expect(source).toBe('file');
+    expect(config?.provider).toBe('lmstudio');
+  });
+
+  it('reports environment — not file — when a complete env block overrides a saved config per field', async () => {
+    // The full main block short-circuits before the file is ever read, so
+    // every field is the env one and the provenance is the env block.
+    vi.stubEnv('VITE_LLM_PROVIDER', 'openai');
+    vi.stubEnv('VITE_LLM_MODEL', 'env-model');
+    vi.stubEnv('VITE_LLM_API_KEY', 'env-key');
+    const loadConfigIpc = stubFileConfig({ provider: 'lmstudio', model: 'file-model' });
+
+    const { config, source } = await loadConfig();
+
+    expect(loadConfigIpc).not.toHaveBeenCalled();
+    expect(source).toBe('environment');
+    expect(config?.provider).toBe('openai');
+    expect(config?.model).toBe('env-model');
+  });
+
+  it('keeps reporting file when only audio env vars override a saved config per field', async () => {
+    // Audio env vars merge INTO the file branch (env still wins the field),
+    // but the main block is absent — the configuration is the saved file's.
+    vi.stubEnv('VITE_AUDIO_MODEL', 'env-whisper');
+    stubFileConfig({ provider: 'lmstudio', model: 'qwen', audioModel: 'file-whisper' });
+
+    const { config, source } = await loadConfig();
+
+    expect(source).toBe('file');
+    expect(config?.audioModel).toBe('env-whisper');
   });
 });

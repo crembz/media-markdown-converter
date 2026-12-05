@@ -101,6 +101,9 @@ test('open-with png → Convert → mock markdown written to output folder', asy
   // 1. The open-with queue merged the png into the batch list.
   await expect(window.locator('.batch-file__name', { hasText: 'shot.png' })).toBeVisible();
   // 2. The seeded config loaded: status names the output folder, Convert armed.
+  // D11 note: the role+name selector now resolves to the COMMAND BAR's Convert
+  // button (the primary action moved out of the status bar; during a run Abort
+  // takes that exact slot), so the spec needs no selector change.
   await expect(window.locator('.status-text')).toContainText('Ready to convert');
   const convertButton = window.getByRole('button', { name: 'Convert', exact: true });
   await expect(convertButton).toBeEnabled();

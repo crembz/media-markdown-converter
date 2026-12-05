@@ -77,6 +77,17 @@ import Modal from './Modal';
 
 type ConfigPanelProps = {
   config: AppConfig | null;
+  /**
+   * D11: true while App's effective config is the phantom default —
+   * loadConfig found neither the env block nor a saved file (source
+   * 'defaults'). The re-seed effect then opens the form on the FIRST
+   * provider its own select offers instead of that phantom 'openai', which
+   * the dropdown does not even list. A saved config with an explicit
+   * provider (source 'file' or 'environment') never takes this path — a
+   * chosen provider is never altered, not even a legacy one the UI stopped
+   * offering.
+   */
+  unconfigured?: boolean;
   onSave: (config: AppConfig) => void;
   onClose: () => void;
 };
@@ -152,7 +163,7 @@ function updateEventToUi(event: UpdateStatusEvent, prev: UpdateUiState): UpdateU
   }
 }
 
-export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProps) {
+export default function ConfigPanel({ config, unconfigured = false, onSave, onClose }: ConfigPanelProps) {
   // Select state only — field values/maps/fetch state live in the two hooks.
   const [provider, setProvider] = useState<AppConfig['provider']>('openai');
   const [audioProvider, setAudioProvider] = useState<AudioProviderChoice>(AUDIO_SAME);
@@ -247,7 +258,7 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
   const { seed: seedAudio } = audioRecall;
 
   useEffect(() => {
-    if (config) {
+    if (config && !unconfigured) {
       // Legacy flat model/apiKey/baseUrl are seeded into the per-provider
       // maps under the config's provider (only where the map lacks an
       // entry), so switching away and back still recalls them — and the
@@ -261,8 +272,17 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
       setProvider(config.provider);
       setAudioProvider(config.audioProvider ?? AUDIO_SAME);
     } else {
-      seedDoc(seedVisionDefaults('openai'));
-      seedAudio(seedAudioDefaults('openai'));
+      // D11: nothing real to seed from — either the phantom first-run
+      // default (loadConfig source 'defaults', which is NOT a user choice)
+      // or no electronAPI at all. Seed the FIRST provider the select
+      // actually offers so Settings never opens on a provider its own list
+      // cannot name (the old phantom 'openai'); unlike the previous else
+      // branch this also sets the provider select itself, which otherwise
+      // sat on the stale 'openai' initial state.
+      const firstOffered = PROVIDER_OPTIONS[0];
+      seedDoc(seedVisionDefaults(firstOffered));
+      seedAudio(seedAudioDefaults(firstOffered));
+      setProvider(firstOffered);
       setAudioProvider(AUDIO_SAME);
     }
     setErrors({});
@@ -285,7 +305,7 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
     // as every other reset above — no new set-state-in-effect site.
     setDirty(false);
     setConfirmDiscard(false);
-  }, [config, seedDoc, seedAudio]);
+  }, [config, unconfigured, seedDoc, seedAudio]);
 
   const handleProviderChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const next = e.target.value as AppConfig['provider'];

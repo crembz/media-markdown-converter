@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { AppConfig, loadConfig, saveConfig } from './services/config';
+import { AppConfig, loadConfig, saveConfig, type ConfigSource } from './services/config';
 import { concurrencyFor, resolveAudioSettings, resolveVisionSettings } from './services/providerDefaults';
 import { convertImageToMarkdown, convertAudioToMarkdown, mergeUsage, UsageInfo } from './services/llm';
 import { openPdfDocument } from './utils/pdf';
@@ -33,6 +33,8 @@ import type { BatchFile, ConversionHistoryEntry, MediaFileType } from './types';
 import ImageUploader, { type ImageUploaderHandle } from './components/ImageUploader';
 import ImagePreview, { type ImagePreviewHandle } from './components/ImagePreview';
 import StatusBar from './components/StatusBar';
+import CommandBar from './components/CommandBar';
+import SetupState from './components/SetupState';
 import ConfigPanel from './components/ConfigPanel';
 import LiveOutputPanel from './components/LiveOutputPanel';
 import BatchFileList from './components/BatchFileList';
@@ -136,6 +138,10 @@ function useTitleBarOverlayVisible(enabled: boolean): boolean {
 
 export default function App() {
   const [config, setConfig] = useState<AppConfig | null>(null);
+  // D11: where `config` came from, as reported by loadConfig. null until the
+  // load resolves — neither setup nor "configured" is decided mid-flight, so
+  // a machine that HAS a saved config never flickers the setup state.
+  const [configSource, setConfigSource] = useState<ConfigSource | null>(null);
   // The page source backing the preview — a single-file load or the selected
   // batch entry. Held by reference (a lazy PDF is an object, not an array of
   // data URIs); pages render on demand, so nothing here scales with page
@@ -347,7 +353,14 @@ export default function App() {
   }, [outcomes]);
 
   useEffect(() => {
-    loadConfig().then(setConfig);
+    // D11: the source rides along with the config — 'defaults' means nothing
+    // real was ever configured and gates the first-run setup state. Setters
+    // run in the .then(), not the effect body, so this is no
+    // set-state-in-effect site.
+    loadConfig().then(({ config: loaded, source }) => {
+      setConfig(loaded);
+      setConfigSource(source);
+    });
   }, []);
 
   // D7 theme application: resolve config.appearance against the system
@@ -1389,6 +1402,11 @@ export default function App() {
     try {
       await saveConfig(savedConfig);
       setConfig(savedConfig);
+      // D11: a Settings save IS an explicit configuration — the file config
+      // now exists, so the first-run setup state must never return, even if
+      // this save (or a later one) keeps the provider loadConfig once
+      // defaulted to. On the next launch the file branch reports 'file'.
+      setConfigSource('file');
       setShowConfig(false);
       // A Settings save is the resume signal for a session StatusBar had
       // paused (Stop never touches config.watchFolder itself).
@@ -1536,16 +1554,35 @@ export default function App() {
   // the custom cluster anyway) the fallback below stands in.
   const titleBarOverlayVisible = useTitleBarOverlayVisible(!isMac);
 
-  // The exact mirror of StatusBar's Convert-button enable condition (and its
-  // render gate): config exists + a file is loaded + a writable output target
-  // + not done + not mid-run. The convert chord fires only when the button
-  // would be clickable, so it can never start an invalid conversion.
-  const canConvertShortcut = !!config
-    && (hasPreview || hasBatchFiles)
-    && (!!outputFolder || config.outputMode === 'source')
-    && batchStatus !== 'done'
-    && !isProcessing
-    && batchStatus !== 'processing';
+  // ── D11: setup state and the ONE convert gate ──────────────────────────────
+  // The phantom defaults config ('defaults') boots the app but is not a
+  // choice anyone made — that distinction is what separates a configured run
+  // from a first run. isSetup swaps the setup view in for the upload
+  // dropzone and flips ConfigPanel's seeding to "nothing configured yet";
+  // `configured` feeds the status bar's (no longer dead) setup branch.
+  const isSetup = configSource === 'defaults';
+  const configured = config !== null && (configSource === 'environment' || configSource === 'file');
+
+  const isRunning = isProcessing || batchStatus === 'processing';
+
+  // THE convert gate — previously mirrored independently in StatusBar's
+  // button and D6's shortcut flag. A null reason means Convert is enabled;
+  // non-null means the command-bar button is aria-disabled with this text as
+  // its visible + aria-described explanation, and the Ctrl/⌘+Enter chord is
+  // inert. The conditions carry StatusBar's old Convert `disabled` exactly:
+  // configured + something loaded + a writable target + not done. ('error'
+  // deliberately does NOT disable — an immediate retry after a failure is
+  // intended.)
+  const convertBlocked: string | null = !configured
+    ? 'Connect a model in Settings to get started.'
+    : !(hasPreview || hasBatchFiles)
+      ? 'Load files to convert — drop, paste or browse for images, PDFs or recordings.'
+      : !outputFolder && config?.outputMode !== 'source'
+        ? 'Set an output folder in Settings, or choose to save next to each source file.'
+        : batchStatus === 'done'
+          ? 'Conversion finished — load new files to convert again.'
+          : null;
+  const canConvertShortcut = convertBlocked === null && !isRunning;
   // Delete's gate: a valid row is selected AND no run is in flight —
   // removing a row mid-run would shift the indices the running jobs mark
   // their outcomes under.
@@ -1645,6 +1682,15 @@ export default function App() {
   // retired per-counter setters.
   const totals = useMemo(() => outcomeTotals(outcomes), [outcomes]);
 
+  // ── D11 command-bar inputs ─────────────────────────────────────────────────
+  // The batch size the run would use: valid batch rows, or the single
+  // preview file counted as one.
+  const loadedFileCount = hasBatchFiles ? validFileCount : hasPreview ? 1 : 0;
+  // "Retry N failed" moved to the command bar beside Convert (D11); the
+  // batchStatus values that show it exclude a run in flight, so it can never
+  // sit next to Abort.
+  const showRetry = (batchStatus === 'done' || batchStatus === 'error') && totals.failed > 0;
+
   // Conflict dialog display only (D3): basenames grouped under one folder
   // line per affected directory. The strategy machinery keeps reading the
   // raw full-path existingFiles list (and conflictStrategyRef /
@@ -1686,6 +1732,12 @@ export default function App() {
       onSelect={handleSelectBatchFile}
       onClear={handleRemoveImage}
     />
+  ) : isSetup && !hasPreview ? (
+    // D11 first run: nothing real is configured, so the landing slot shows
+    // the setup prompt instead of the dropzone. A batch that arrived by
+    // open-with/watch still lists normally above — Convert stays blocked in
+    // the command bar with its reason until Settings is saved.
+    <SetupState onOpenSettings={() => setShowConfig(true)} />
   ) : (!hasPreview || pdfLoading) ? (
     <ImageUploader
       ref={uploaderRef}
@@ -1744,6 +1796,22 @@ export default function App() {
         </div>
       </div>
 
+      {/* D11 (decision point 4): the command bar lives in the content column,
+          between the title bar and the content area — the title-bar drag
+          region and the D8 overlay insets are entirely inside .top-bar, so
+          this strip cannot shift them. Abort replaces Convert here during a
+          run; the status bar below carries no run action anymore. */}
+      <CommandBar
+        fileCount={loadedFileCount}
+        isRunning={isRunning}
+        convertBlocked={isRunning ? null : convertBlocked}
+        onConvert={handleConvertWithFolder}
+        onAbort={handleAbort}
+        showRetry={showRetry}
+        retryCount={totals.failed}
+        onRetryFailed={handleRetryFailed}
+      />
+
       <div className="main-panel">
         {showLiveOutput ? (
           <div className="main-panel__split">
@@ -1768,7 +1836,7 @@ export default function App() {
         isProcessing={isProcessing}
         error={error}
         hasImage={hasPreview || hasBatchFiles}
-        hasConfig={!!config}
+        configured={configured}
         convertingPage={convertingPage}
         isAudio={isAudio}
         audioSplit={audioSplit}
@@ -1783,20 +1851,17 @@ export default function App() {
         showConflictDialog={showConflictDialog}
         activeModel={activeModel}
         usageInfo={usageInfo}
-        onConvert={handleConvert}
-        onAbort={handleAbort}
-        onConvertWithFolder={handleConvertWithFolder}
-        onRetryFailed={handleRetryFailed}
-        onOpenFolder={handleOpenFolder}
         watchingFolder={watching ? watchFolderSetting : null}
         watchNote={watchNote}
         lastAutoRun={lastWatchRun}
         onStopWatch={handleStopWatch}
+        onOpenFolder={handleOpenFolder}
       />
 
       {showConfig && (
         <ConfigPanel
           config={config}
+          unconfigured={isSetup}
           onSave={handleConfigSaved}
           onClose={closeConfig}
         />

@@ -400,6 +400,93 @@ body {
 }
 
 /* ============================================================
+    Command bar (PLAN.md D11, decision point 4)
+    ============================================================
+   A strip in the content column, directly above the content area (below the
+   draggable top bar, so the D8 title-bar-overlay insets never reach it):
+   file count — and the Convert block reason — on the left, the primary
+   Convert action on the right, with Abort taking Convert's exact slot during
+   a run. The status bar keeps no run-level buttons since the same lane. */
+.command-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-5);
+  border-bottom: 1px solid var(--surface);
+}
+
+.command-bar__meta {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.command-bar__count {
+  font-size: var(--text-md);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+/* The Convert block reason: visible on the bar and referenced by the
+   button's aria-describedby, so AT reaches the same sentence sighted users
+   read (a `disabled` button could not even receive focus to find it). */
+.command-bar__reason {
+  font-size: var(--text-sm);
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-bar__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+/* aria-disabled reads like :disabled (same fade and cursor) but stays
+   focusable — the D11 pattern behind the reachable reason. The hover rule
+   cancels the fill change the shared skin would otherwise apply, because a
+   blocked button has no action to preview. */
+.command-bar .btn-primary[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.command-bar .btn-primary[aria-disabled='true']:hover {
+  background-color: var(--accent);
+}
+
+/* ── First-run setup state (PLAN.md D11) ─────────────────────────────────
+   Replaces the upload dropzone while the config is still the phantom
+   default: headline, one explainer, one primary action. Sits in the same
+   content slot the dropzone occupies. */
+.setup-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  height: 100%;
+  padding: var(--space-5);
+  text-align: center;
+}
+
+.setup-state__title {
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+}
+
+.setup-state__text {
+  font-size: var(--text-md);
+  color: var(--text-muted);
+  max-width: 34rem;
+}
+
+/* ============================================================
     Buttons — scoped component skins (PLAN.md D5)
     ============================================================
    The element-level `button` rule is gone: a bare <button> now keeps the
@@ -784,6 +871,11 @@ body {
 @media (max-width: 45rem) {
   .main-panel {
     padding: var(--space-3);
+  }
+
+  /* Keep the command bar's left edge aligned with the panel it sits over. */
+  .command-bar {
+    padding: var(--space-2) var(--space-3);
   }
 
   .status-bar {
