@@ -1,34 +1,30 @@
 ---
 name: dark-theme
-description: Use when adding or modifying CSS styles for the app. Triggers on "style", "CSS", "theme", "color", "dark mode", or visual design changes. Enforces Catppuccin Mocha palette, the design-token scales (PLAN.md D5) and BEM naming conventions.
+description: Use when adding or modifying CSS styles for the app. Triggers on "style", "CSS", "theme", "color", "light/dark mode", or visual design changes. Enforces the dual-scheme token system (Catppuccin Mocha + Latte via light-dark(), PLAN.md D5/D7), the depth model (D17) and BEM naming.
 ---
 
-# Dark Theme Skill
+# Theme & CSS Skill
 
 Use this skill whenever CSS styles are added or modified for the Media Markdown Converter. The style contract lives in `src/styles.css` `:root` — every colour, size, radius, duration, spacing, height, shadow and depth value in this app resolves through it or through `color-mix()` over it.
 
-## Palette — Catppuccin Mocha (colours)
+## Palette — dual scheme (D7)
 
-| Token | Hex | Usage |
-|---|---|---|
-| `--bg` (base) | `#1e1e2e` | App background |
-| `--chrome` / `--bg-sunken` (mantle) | `#181825` | Top bar, status bar, recessed panels/rows |
-| `--surface` (surface0) | `#313244` | Inputs, cards, secondary buttons |
-| `--border` (surface1) | `#45475a` | Borders, dividers |
-| `--overlay0` | `#585b70` | Scrollbar-thumb hover only — too dark for text |
-| `--text` | `#cdd6f4` | Primary text |
-| `--text-muted` (subtext) | `#a6adc8` | Secondary text, labels |
-| `--text-faint` (overlay2) | `#9399b2` | Tertiary readouts on `--bg`/`--chrome` ONLY (not on `--surface`, 4.5:1) |
-| `--on-accent` | `#1e1e2e` | Text drawn on filled `--accent`/`--error` |
-| `--accent` (blue) | `#89b4fa` | Primary buttons, links, focus (`--focus-ring`) |
-| `--accent-hover` (sapphire) | `#74c7ec` | Accent hover shade |
-| `--error` (red) | `#f38ba8` | Errors, danger buttons (`--error-hover` is a crust mix) |
-| `--success` (green) | `#a6e3a1` | Success states |
-| `--warning` (yellow) | `#f9e2af` | Warnings |
-| `--scrim` | `color-mix(#000 70%)` | Dialog backdrops |
-| `--shadow-color` | `color-mix(#000 50%)` | Shadow colour, consumed by `--elevation-*` |
+`:root` sets `color-scheme: light dark` and EVERY colour token is a `light-dark(Latte, Mocha)` pair; the Mocha (dark) slot is byte-identical to the classic palette below. `[data-theme='light'|'dark']` on `<html>` forces one scheme (set by App from `config.appearance` through `src/utils/theme.ts::resolveScheme`). Scheme-dependent hexes the MAIN process needs (`APP_BACKGROUND`, `APP_BACKGROUND_LIGHT`, overlay colours) live in `src/utils/theme.ts` — `theme.test.ts` parses styles.css and drift-pins BOTH slots.
 
-There is no mauve token any more — the legacy purple/grey literals were swept in PLAN.md C4. Alpha, tint and shadow needs use `color-mix(in srgb, var(--token) N%, transparent)`; never write fresh `rgba()`. The one colour-literal exception is `%23888` inside the select-chevron data-URI SVG (custom properties cannot interpolate inside `url()`).
+| Token | Dark (Mocha) | Light (Latte, ±contrast deviation*) | Usage |
+|---|---|---|---|
+| `--bg` | `#1e1e2e` | `#eff1f5` | App background |
+| `--chrome` / `--bg-sunken` | `#181825` | `#e6e9ef` | Bars, chrome, recessed rows |
+| `--surface` | `#313244` | `#ccd0da` | Inputs, cards, secondary buttons |
+| `--border` | `#45475a` | `#bcc0cc` | Borders, dividers |
+| `--text` | `#cdd6f4` | `#4c4f69` | Primary text |
+| `--text-muted` | `#a6adc8` | `#5c5f77` | Secondary text |
+| `--text-faint` | `#9399b2` | overlay pair | Tertiary readouts on bg/chrome only |
+| `--accent` | `#89b4fa` | `#1852c4` (Latte blue ×0.80 — contrast floor) | Primary actions, links, focus |
+| `--error` / `--success` / `--warning` | red/green/yellow | Latte counterparts (warning darkened) | Status |
+| `--scrim` / `--shadow-color` | black mixes | stay dark in both schemes | Backdrop / shadows |
+
+*The full contrast matrix (every text pair ≥4.5:1 in BOTH schemes) is documented in `.opencode/tmp/frontend-d7.md`; deviations are annotated at the token. Alpha/tint/shadow needs stay `color-mix(in srgb, ...)` — never fresh `rgba()`. The old `%23888` select-chevron exception is GONE (D7: `currentColor` mask-image on a `.select-wrap` host).
 
 ## Design token scales v2 (PLAN.md D5, non-colour)
 
@@ -55,7 +51,7 @@ Hairlines (1px borders, focus outlines) stay px — they are rendering boundarie
 
 ## CSS Location & element scoping
 
-- App styles go in `src/styles.css`. Component-owned overrides go in their own imported file following the established precedent: `src/styles.preview.css` (LiveOutputPanel) and `src/styles.modal.css` (the `Modal` component). `main.tsx` imports `./App` before `./styles.css`, so component-owned files land EARLIER in the bundle — never fight a `styles.css` class at equal-or-lower specificity from them.
+- App styles go in `src/styles.css`. Component-owned stylesheets are the DEFAULT for new components — the established set: `styles.preview.css`, `styles.modal.css`, `styles.settings.css`, `styles.toasts.css`, `styles.imagepreview.css`, `styles.dropoverlay.css`, each imported BY ITS COMPONENT (the `styles.modal.css` precedent). `main.tsx` imports `./App` before `./styles.css`, so component-owned files land EARLIER in the bundle — never fight a `styles.css` class at equal-or-lower specificity from them.
 - **There are no element-level `button` / `input` / `select` / `textarea` rules** (D5). A bare `<button>` keeps UA defaults. Button skins are `.btn-primary/secondary/danger` (+ the Settings button classes) with a shared font-family/cursor/:disabled base; form-field chrome is scoped to `.form-group :is(input, select, textarea)`. A new control outside those contexts declares its own skin (including `font-family: inherit` — the UA font is not the app font).
 - **Modals are native `<dialog>` via `src/components/Modal.tsx`; their styles live in `src/styles.modal.css`, not `styles.css`.** Chromium gotcha encoded there and in the e2e suite: once a `cancel` event on a modal dialog has been `preventDefault()`ed, the NEXT Escape-dispatched `cancel` arrives `cancelable: false` and `preventDefault()` on it is a silent no-op ("dismiss-pending"). Guard Escape at **keydown** on the dialog element, not in the `cancel` event. The backdrop (`.modal-dialog::backdrop`, `--scrim` + blur) is platform-drawn; the dialog renders on the top layer above every `z-index` ("the dock").
 - No inline styles except dynamic data (progress width, zoom transforms).
@@ -79,9 +75,13 @@ Hairlines (1px borders, focus outlines) stay px — they are rendering boundarie
 
 `prefers-reduced-motion` (D1 philosophy): kill MOTION per rule (transforms, slides, spinners, pulses), keep colour-only transitions; live at the end of the owning file, no `!important`.
 
+## Depth model (D17) — four roles
+
+`--bg` base (content column) · `--bg-sunken` sunken wells (dropzone, batch rows, preview well, live panel — flat, no gradients) · `--surface` + `--border` + `--elevation-1` raised cards (toasts, drop overlay, audio card) · `--chrome` chrome (top bar, command bar, status bar, BOTH dialogs — flat `--chrome` + `--elevation-2`, no borders, no gradients). New surfaces pick a role; they do not invent a treatment. Status glyphs are line-icon SVGs (viewBox 24, stroke 1.5, currentColor — the `StatusBadgeIcon`/`FileTypeIcon`/window-control idiom); colour comes from the badge class, never inline.
+
 ## Scrollbars
 
-Custom scrollbars are themed globally at the top of `styles.css` (`--border`/`--overlay0` gradients, `--radius-sm` thumb); components do not re-theme them.
+Standard properties only (D17): `scrollbar-width: thin` + `scrollbar-color: var(--border) var(--bg)` declared on `*` — `scrollbar-color` inherits but `scrollbar-width` does NOT, so a `:root`-only declaration leaves every real scroller at `auto` (measured). The legacy webkit gradient rules are retired (Chromium 156 needs no fallback).
 
 ## Adding New Styles
 

@@ -1,160 +1,32 @@
 ---
 name: config-extension
-description: Use when adding new configuration fields to the app. Triggers on "add config field", "new setting", "config option", or when extending AppConfig. Covers type updates, defaults, env vars, UI form fields, and persistence.
+description: Use when adding new configuration fields to the app. Triggers on "add config field", "new setting", "config option", or when extending AppConfig. Covers the type, the config.ts load WHITELIST (the silent-field-death trap), the Settings rail section, save-payload rules, and the optional main-process angle.
 ---
 
 # Config Extension Skill
 
-Use this skill when adding a new field to the app's configuration system.
+Adding an `AppConfig` field means touching (at least) THREE places — the type, the load whitelist, and the Settings save path. A field missing from any one of them fails SILENTLY (loads as undefined / evaporates on save). `appearance` (D7) is the reference implementation — trace its commit (`d226a3f`) before inventing a new shape.
 
-## Overview
+## The three mandatory spots
 
-Config flows through 5 layers. Adding a field means touching all of them:
+1. **Type** — `src/types.ts` `AppConfig` (single home; renderer, `electron/main.ts`, `electron/preload.ts`, and the CLI all import it — there are no per-file `Config` copies any more, and `src/electron.d.ts` just binds `window.electronAPI`). New settings fields are OPTIONAL (`field?: T`) and absent-by-default so existing `config.json` files need no migration.
 
-```
-Env var -> Config file -> Default value -> UI form -> Persistence
-```
+2. **The load whitelist** — `src/services/config.ts`'s FILE branch re-lists every persisted field by name. A field it doesn't restate **vanishes on every load** (this is exactly how `watchFolder` first died). Add the restatement there AND a passthrough case in `src/services/config.test.ts` (that test file exists to pin this trap).
 
-## Step-by-Step
+3. **Settings UI + save** — the control lives in its `Settings<Section>.tsx` category component (rail sections are presentational, props-in; ConfigPanel is the orchestrator). Rules:
+   - Seed in the EXISTING single re-seed effect in `ConfigPanel.tsx` — a fresh set-state-in-effect site breaks the 1-warning lint floor AND the measured StrictMode behaviours.
+   - `handleSave` already spreads the loaded config FIRST (`{ ...carried, ...doc.toPatch(), ...audio.toPatch(), ...appearanceToPatch(...) }`) — add your field to the right patch builder, never to a fresh object literal that could drop fields the form doesn't own.
+   - Blank-vs-absent: decide deliberately. Blank means "unset" for recall fields → OMIT the key at save (see `useProviderRecall.toPatch()` / `appearanceToPatch`, which saves 'system' as ABSENT). Never normalise absent into a value on LOAD — the resolver inheritance depends on `undefined` (never `''`).
 
-### 1. Update Type
+## Optional extras
 
-In `src/services/config.ts`:
+- **Env var?** Only pipeline knobs get `VITE_LLM_*` / `VITE_AUDIO_*` twins (note: `import.meta.env`, not `process.env`; env-only mode requires the complete main block). Settings-only fields (outputMode, frontmatter, watchFolder, appearance, the two instruction fields) deliberately have NO env var.
+- **Main process needs it before first paint?** Read it from `config.json` with the guarded-plaintext pattern (see the watchFolder gate and D7's appearance seed in `electron/main.ts`) and route later changes over a channel (D7's `set-theme`).
+- **New IPC member?** Declare AND implement AND wire in one lane: `src/types.ts` → `electron/preload.ts` → an `electron/ipc/*.ts` handler; the wire-name string becomes frozen protocol afterwards.
 
-```ts
-export interface AppConfig {
-  provider: 'openai' | 'anthropic' | 'openai-compatible';
-  model: string;
-  apiKey: string;
-  baseUrl: string;
-  newField: string;  // or appropriate type
-}
-```
+## Verification checklist
 
-### 2. Add Default
-
-In `src/services/config.ts`, `PROVIDER_DEFAULTS`:
-
-Add the field to each provider's defaults, or to the shared defaults if it's provider-agnostic:
-
-```ts
-const PROVIDER_DEFAULTS: Record<string, Omit<AppConfig, 'apiKey'>> = {
-  openai: {
-    // ...existing
-    newField: 'default-value',
-  },
-  // ...other providers
-};
-```
-
-### 3. Add Env Var
-
-In `src/services/config.ts`, `loadConfig()`:
-
-```ts
-const envNewField = process.env.LLM_NEW_FIELD;
-// Merge into returned config
-```
-
-Env var naming convention: `LLM_<UPPER_SNAKE_CASE>`.
-
-### 4. Update Preload Bridge
-
-In `electron/preload.ts`, `Config` interface:
-
-```ts
-export interface Config {
-  provider: string;
-  model: string;
-  apiKey: string;
-  baseUrl: string;
-  newField: string;
-}
-```
-
-In `electron/main.ts`, `Config` interface:
-
-```ts
-interface Config {
-  // ...existing
-  newField: string;
-}
-```
-
-### 5. Update ConfigPanel UI
-
-In `src/components/ConfigPanel.tsx`:
-
-Add state:
-```ts
-const [newField, setNewField] = useState('');
-```
-
-Sync from config:
-```ts
-useEffect(() => {
-  if (config) {
-    // ...existing
-    setNewField(config.newField);
-  }
-}, [config]);
-```
-
-Form field:
-```tsx
-<div className="form-group">
-  <label htmlFor="newField">New Field Label</label>
-  <input
-    id="newField"
-    type="text"
-    value={newField}
-    onChange={(e) => setNewField(e.target.value)}
-    placeholder="placeholder text"
-  />
-</div>
-```
-
-Include in save:
-```ts
-onSave({ provider, model, apiKey, baseUrl, newField });
-```
-
-### 6. Update isConfigured
-
-If the field is required, update `isConfigured()` in `src/services/config.ts`:
-
-```ts
-export function isConfigured(config: AppConfig | null): boolean {
-  if (!config) return false;
-  return !!(config.provider && config.model && config.apiKey && config.newField);
-}
-```
-
-### 7. Update Examples
-
-In `.env.example`:
-```
-LLM_NEW_FIELD=default-value
-```
-
-In `config.example.json`:
-```json
-{
-  // ...existing
-  "newField": "default-value"
-}
-```
-
-### 8. Update AGENTS.md
-
-Document the new field in the config table and env var table.
-
-## Verification Checklist
-
-- [ ] `npx tsc --noEmit` passes
-- [ ] Field appears in ConfigPanel
-- [ ] Default value auto-fills
-- [ ] Env var overrides file config
-- [ ] File config overrides default
-- [ ] Field persists on save/load round-trip
-- [ ] Examples updated
+- [ ] `npx tsc --noEmit` · `npm test` (count only grows; `config.test.ts` carries your load + save round-trip) · `npm run lint` (floor: exactly 1 warning) · `npx vite build && npm run build-cli`
+- [ ] Field survives save → reload → same value; absent field loads as `undefined` (never `''`)
+- [ ] A save that doesn't touch your field preserves it (the spread-first contract)
+- [ ] AGENTS.md updated if behaviour changed — ask first, AGENTS.md writes need explicit user approval

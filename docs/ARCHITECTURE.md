@@ -126,6 +126,10 @@ getDefaultConfig(fileConfig.provider)
 Default config (OpenAI provider)
 ```
 
+Since D11 `loadConfig()` returns `{ config, source }` with `source: 'environment' | 'file' | 'defaults'` (precedence untouched — the default object is still what keeps the app runnable). `source === 'defaults'` drives the first-run SetupState (App replaces the landing content, Convert stays gated with its reason via `aria-describedby`) and makes Settings seed the FIRST provider its select offers instead of the phantom default; any saved config flips the source to `'file'` permanently.
+
+Since D7 the same file carries `appearance?: 'system' | 'light' | 'dark'`; scheme resolution has one home, `src/utils/theme.ts` (`resolveScheme` / `backgroundForScheme` / `titleBarOverlayForScheme`) shared by renderer (`data-theme` on `<html>`, `light-dark()` token pairs) and main (window `backgroundColor`, caption-overlay colours). 'system' persists as ABSENT; drift-pinned both-schemes by `theme.test.ts`.
+
 Caveat: with no saved `config.json` **and** no complete main `VITE_LLM_*` block, the `VITE_AUDIO_*` vars are never consulted — env-only setups must define the main block.
 
 ## IPC Contract
@@ -153,6 +157,10 @@ Caveat: with no saved `config.json` **and** no complete main `VITE_LLM_*` block,
 | `watch-folder` | `path` | `void` | Start/replace the single watch session (fs.watch, 750ms de-bounce, `isWatchableNewFile` filter, per-session dedupe) |
 | `unwatch-folder` | none | `void` | Close the watch session |
 | `append-history` | `entry` | `void` | Sanitized JSONL append to `<userData>/conversion-history.jsonl` (one line per converted/partial/failed job; skipped jobs are not logged) |
+| `notify` | `title, body` | `void` | Main-process desktop `Notification` for unattended watch runs (D10; best-effort — resolves silently when `Notification.isSupported()` is false). Frozen wire name |
+| `show-in-folder` | `path` | `void` | `shell.showItemInFolder` for the live panel's "Show in folder" (D12); passes `assertSafePath`. Frozen wire name |
+| `get-audio-duration` | `path` | `number \| null` | ffmpeg-metadata probe, milliseconds; never rejects (null = unknown) |
+| `updater-info` / `updater-check` / `updater-install` | see `electron/ipc/updater.ts` | see `src/types.ts` | The Settings→Updates surface (lazy electron-updater singleton) |
 
 All renderer-supplied paths pass `assertSafePath` (absolute, traversal-free) and, for reads/writes, `assertExtension` (known media types in, `.md` out).
 
@@ -174,18 +182,24 @@ All renderer-supplied paths pass `assertSafePath` (absolute, traversal-free) and
 ```
 App (state orchestrator)
 ├── container (root wrapper)
-│   ├── top-bar (title, Settings btn, window controls on win/linux only)
+│   ├── top-bar (title, Settings btn, window controls = fallback cluster only when no OS overlay)
+│   ├── CommandBar ("N files loaded" + block reason | Convert ⇄ Abort ⇄ Retry-failed)   ← D11
 │   ├── main-panel
-│   │   └── main-panel__split (during conversion)
-│   │       ├── ImageUploader (dropzone, file picker)  ← initial state
-│   │       ├── ImagePreview (image display, nav, zoom) ← loaded state
-│   │       ├── BatchFileList (memoized batch file list)
-│   │       └── LiveOutputPanel (real-time output during conversion)
-│   │           └── textarea (read-only output)
-│   └── StatusBar (status text, action buttons, usage/cost)
-├── ConfigPanel (modal: "Documents (vision)" + "Audio (transcription)" sections, output folder)
+│   │   ├── SetupState (config source === 'defaults')                                   ← D11
+│   │   ├── ImageUploader (dropzone + picker; drop handling itself is window-level)     ← initial state
+│   │   ├── ImagePreview (icon toolbar, zoom, page nav) + AudioCard (custom transport)   ← loaded state
+│   │   ├── BatchFileList (rows w/ FileTypeIcon + StatusBadgeIcon + remove, Add files)
+│   │   └── main-panel__split (during conversion; drag handle via useResizablePanel)
+│   │       └── LiveOutputPanel (streaming output, waiting line, elapsed + split row,
+│   │                             Raw ⇄ Preview (auto-switch once on completion),
+│   │                             Show in folder, row-view of converted outputs)
+│   └── StatusBar (READOUTS only: status line, summary chip, watch/last-auto-run)
+├── Toasts (role=status region, run-level completions/errors)                            ← D10
+├── DropOverlay (full-window "Drop to add" veil; useWindowDrop + windowDrop.ts)          ← D13
+├── ConfigPanel (Modal: category rail + Settings{Documents,Audio,Output,Frontmatter,Updates}
+│   │            + sticky SettingsFooter; sections hidden, never unmounted)              ← D14
 │   └── ConflictDialog (modal, file conflict)    ← when showConflictDialog
-└── overlay (backdrop)
+└── Modal (<dialog> primitive: focus trap, inert background, keydown-Esc veto)
 ```
 
 ### Component Details
@@ -198,8 +212,10 @@ App (state orchestrator)
 | `ImagePreview` | `src/components/ImagePreview.tsx` | Image display, page navigation, zoom controls |
 | `BatchFileList` | `src/components/BatchFileList.tsx` | Memoized batch list, rendered once and placed into either layout |
 | `LiveOutputPanel` | `src/components/LiveOutputPanel.tsx` | Real-time streaming output, copy button (always raw), page progress, **Raw ⇄ Preview** toggle (react-markdown, no rehype-raw — model HTML renders as text; preview styles in `src/styles.preview.css`) |
-| `StatusBar` | `src/components/StatusBar.tsx` | Status text, active model, token usage + estimated cost (`estimateCost`, shown only when the model is priced), Convert/Abort/Open Folder, done/failed summary, **Watching \<folder\>** indicator + session Stop |
-| `ConfigPanel` | `src/components/ConfigPanel.tsx` | Modal with **Documents (vision)** and **Audio (transcription)** sections; audio provider select uses a `__same__` "inherit" sentinel; blank audio fields omitted when saving; per-provider recall maps on both sides; per-side **Test connection**; custom-instructions textareas; output-mode select (fixed / next-to-source); frontmatter enable+fields; watch-folder row. Save spreads the loaded config first so form-unowned fields survive. |
+| `StatusBar` | `src/components/StatusBar.tsx` | READOUT bar only (D11/D12): status text, one summary chip (model · tokens · cost), done/error totals via `runTotalsText`, Watching + Stop, "Last auto-run" line (D10) |
+| `CommandBar` | `src/components/CommandBar.tsx` | Primary action strip above the content (D11): Convert ⇄ Abort in one slot, Retry-failed, visible block reason wired to `aria-describedby` |
+| `Toasts` / `DropOverlay` | `src/components/` | Run-level toast region (D10, `src/utils/toasts.ts` reducers) and window-level drop veil (D13, `src/utils/windowDrop.ts` arbiter) |
+| `ConfigPanel` + `Settings*` | `src/components/` | Settings orchestrator + five category sections + sticky footer (D14 rail); audio recall never unmounts; ONE re-seed effect; per-side Connect action |
 | `ConflictDialog` | `src/App.tsx` (inline) | File conflict resolution: skip, overwrite, rename |
 
 ## LLM Provider Matrix
@@ -271,6 +287,7 @@ interface AppConfig {
   frontmatter?: {                    // opt-in provenance block composed at write time (buildFrontmatter)
     enabled?: boolean; source?: boolean; model?: boolean; date?: boolean;
   };
+  appearance?: 'system' | 'light' | 'dark';  // D7 UI scheme choice; absent/'system' follows the OS, 'system' saved as ABSENT
 }
 ```
 
@@ -323,6 +340,12 @@ Completely different setup: legacy pdfjs build, `Path2D`/`DOMMatrix` globals fro
 
 ## Known Technical Decisions
 
+### Keyboard Shortcuts & Drop Ingestion
+
+Global shortcuts are arbitrated by the PURE `src/utils/hotkeys.ts` — App mounts ONE window-level keydown listener that computes the DOM facts (dialog open? editable target? batch-row target? preview showing?) and passes them in. Chords: Ctrl/⌘+Enter convert, Ctrl/⌘+, settings, Ctrl/⌘+O picker, Delete on a focused batch row, +/−/0 zoom the preview. Chord matching is strict (the platform modifier, nothing else); ⌘ vs Ctrl glyphs come from `src/utils/platformGlyphs.ts` via `electronAPI.platform`. No component adds its own global keydown; dialog-local (Modal Esc) and component-local (batch-row arrows, preview paging) handlers stay scoped.
+
+Window-level file drops (`useWindowDrop` + pure `src/utils/windowDrop.ts` + `DropOverlay`) feed the SAME `collectDroppedFiles` funnel and `mergePathsIntoBatch` rules as OS open-with and paste. One ingestion: react-dropzone runs with `preventDropOnDocument: false` and the global arbiter snapshots `defaultPrevented` BEFORE any `preventDefault()` (both facts measured in Electron 45 and pinned by comments — reversing either silently double-ingests or drops everything).
+
 ### Stale Closure Prevention
 
 `handleConvert` reads `conflictStrategyRef`, `existingFilesRef` and `batchFilesRef` instead of state so the conflict-dialog buttons and the watch-folder auto-run can't fire against a stale closure. `conflictStrategyRef` is a ref *only* — set synchronously by `handleConvertWithFolder`/the dialog handlers and reset explicitly (it previously mirrored state nothing ever wrote, silently keeping the previous run's strategy). `existingFilesRef`/`batchFilesRef` mirror state in an effect, and `batchFilesRef` is additionally updated synchronously by the OS-open merge before returning — so `handleConvert`/`runWithConflictCheck` read the batch that actually exists, not the one App has rendered.
@@ -333,7 +356,7 @@ Completely different setup: legacy pdfjs build, `Path2D`/`DOMMatrix` globals fro
 
 ### Window Chrome
 
-`electron/main.ts` is platform-aware: `frame: true` + `titleBarStyle: 'hiddenInset'` on macOS (native traffic lights, hidden title), fully frameless (`frame: false`) on Windows/Linux with custom window controls rendered by `App.tsx` — gated on `window.electronAPI.platform !== 'darwin'`, never rendered unconditionally. Frameless windows rely on CSS `-webkit-app-region: drag` for drag-to-move.
+`electron/main.ts` is platform-aware. macOS: `frame: true` + `titleBarStyle: 'hiddenInset'` (native traffic lights, hidden title). Windows/Linux (PLAN.md D8): `frame: true` + `titleBarStyle: 'hidden'` + `titleBarOverlay` — the OS draws the caption buttons, coloured from `titleBarOverlayForScheme()` (theme.ts) and re-applied via `setTitleBarOverlay()` on every theme signal (overlay colours do NOT follow `nativeTheme` on Windows, electron/electron#45958). The overlay is skipped under `--ozone-platform=headless` (`linuxHeadlessOzone()` — it SIGSEGVs there, and that's how e2e/ui:shots run). The renderer feature-detects `navigator.windowControlsOverlay` and renders the custom `window-controls` cluster ONLY while it reports not-visible (`useTitleBarOverlayVisible`, a `useSyncExternalStore` over the 'changing' event; gate on `visible`, never on presence — headless Chromium exposes the object but never shows it). Drag region: `env(titlebar-area-*)` with `-webkit-app-region` fallbacks. The `window-*` IPC + maximized tracking stay until real-Windows/Linux hand checks retire them.
 
 ### Renderer Hardening
 
