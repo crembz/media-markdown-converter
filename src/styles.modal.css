@@ -92,13 +92,26 @@
 }
 
 /* Settings skin — parity with the legacy `.config-panel` (flat --bg,
-   tighter radius, no border, its own elevation). */
+   no border, its own elevation). D14 restructured the CONTENT into a
+   category rail + scrolling body + sticky footer, which the dialog box
+   itself hosts as a flex column: heading/notice are fixed rows,
+   `.settings-layout` (styles.settings.css) takes the remaining height and
+   hands its body the scroll (`overflow: hidden` here, not `auto` — with the
+   footer always visible, letting the dialog scroll would scroll it away).
+   `--settings-pad` is the one padding the footer (styles.settings.css) must
+   bleed through, so it's a variable both files read in both size tiers;
+   the bottom padding is 0 at every width — the footer carries it. */
 .modal-dialog--settings {
-  width: 26.25rem;
+  /* 42rem = 672px ≥ the 640px D14 floor; max-width keeps it inside narrow
+     viewports, and the 45rem media tier below restyles the rail anyway. */
+  width: 42rem;
   max-width: 90vw;
   max-height: 90vh;
-  overflow-y: auto;
-  padding: var(--space-8);
+  --settings-pad: var(--space-8);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: var(--settings-pad) var(--settings-pad) 0;
   background: var(--bg);
   border: none;
   border-radius: var(--radius-lg);
@@ -177,6 +190,14 @@
   .modal-dialog--settings {
     width: 95%;
     padding: var(--space-6);
+  }
+
+  /* The Settings dialog keeps its bottom-padding-free footer slot; only the
+     inline pad shrinks, and --settings-pad follows (styles.settings.css's
+     footer bleed reads it). */
+  .modal-dialog--settings {
+    --settings-pad: var(--space-6);
+    padding: var(--settings-pad) var(--settings-pad) 0;
   }
 }
 

@@ -57,21 +57,27 @@ export interface ProviderFieldsProps {
   modelList: string[];
   fetching: boolean;
   fetchError: string | null;
-  onFetch(): void;
-  fetchButtonTitle: string;
+  /**
+   * D14: the single "Connect" action. It used to be TWO buttons ("Fetch
+   * Models" and "Test connection") running the SAME
+   * useProviderRecall.fetchModelsNow; they are now one, so the props that
+   * described them (onFetch / fetchButtonTitle / testConnection) are gone.
+   */
+  onConnect(): void;
+  connectButtonTitle: string;
+  /**
+   * Explicit outcome line from fetchModelsNow's ModelFetchOutcome (null while
+   * idle/testing, or when the run was superseded — the caller decides, this
+   * component just renders what it is handed next to the button's `fetching`
+   * label).
+   */
+  connectResult: { ok: boolean; text: string } | null;
   /** Caller resolves the wording — the two hints branch on different providers. */
   modelHint: string;
   errors: ProviderFieldErrors;
   /** Audio only: false renders the unsupported hint INSTEAD of the fields. */
   supported?: boolean;
   unsupportedHint?: string;
-  /**
-   * "Test connection" row (both sides). Optional — absent renders nothing,
-   * matching the pre-lane-C form. `result` is the explicit outcome line the
-   * caller got from useProviderRecall.fetchModelsNow's ModelFetchOutcome
-   * (null while idle/testing — the button's label covers that via `fetching`).
-   */
-  testConnection?: { onTest(): void; result: { ok: boolean; text: string } | null };
 }
 
 function capitalize(value: string): string {
@@ -98,13 +104,13 @@ export default function ProviderFields(props: ProviderFieldsProps) {
     modelList,
     fetching,
     fetchError,
-    onFetch,
-    fetchButtonTitle,
+    onConnect,
+    connectButtonTitle,
+    connectResult,
     modelHint,
     errors,
     supported = true,
     unsupportedHint,
-    testConnection,
   } = props;
   // Password visibility is per-instance presentation state, so it lives here
   // (mirrors the old showApiKey / showAudioApiKey pair).
@@ -245,20 +251,33 @@ export default function ProviderFields(props: ProviderFieldsProps) {
                   aria-describedby={modelDescribedBy}
                 />
               )}
+              {/* D14: ONE Connect button where "Fetch Models" and "Test
+                  connection" used to sit — both drove the same
+                  fetchModelsNow, so one action now owns the fetch, the list
+                  refresh, and the explicit outcome line. Secondary styling
+                  (.btn-test): Save is the panel's only accent-filled button. */}
               <button
                 type="button"
-                className="btn-fetch"
-                onClick={onFetch}
+                className="btn-test"
+                onClick={onConnect}
                 disabled={fetching}
-                title={fetchButtonTitle}
+                title={connectButtonTitle}
               >
-                {fetching ? 'Fetching...' : 'Fetch Models'}
+                {fetching ? 'Connecting...' : 'Connect'}
               </button>
             </div>
+            {connectResult && (
+              <span
+                className={`connect-result${connectResult.ok ? ' connect-result--ok' : ' connect-result--error'}`}
+                role="status"
+              >
+                {connectResult.text}
+              </span>
+            )}
             {fetchError && (
               <div className="fetch-error">
                 <span className="error" id={fetchErrorId}>{fetchError}</span>
-                <button type="button" className="btn-retry" onClick={onFetch}>
+                <button type="button" className="btn-retry" onClick={onConnect}>
                   Retry
                 </button>
               </div>
@@ -285,32 +304,6 @@ export default function ProviderFields(props: ProviderFieldsProps) {
             />
             {errors.baseUrl && <span className="error" id={errorId('baseUrl')}>{errors.baseUrl}</span>}
           </div>
-
-          {/* Explicit connection check with the credentials as typed. It runs
-              the same fetch as Fetch Models (useProviderRecall.fetchModelsNow),
-              so a success also refreshes the list; the caller keeps the
-              outcome line, including the superseded-fetch case (null). */}
-          {testConnection && (
-            <div className="test-connection">
-              <button
-                type="button"
-                className="btn-test"
-                onClick={testConnection.onTest}
-                disabled={fetching}
-                title="Check these credentials against the endpoint (this also refreshes the model list)"
-              >
-                {fetching ? 'Testing...' : 'Test connection'}
-              </button>
-              {testConnection.result && (
-                <span
-                  className={`test-connection__result${testConnection.result.ok ? ' test-connection__result--ok' : ' test-connection__result--error'}`}
-                  role="status"
-                >
-                  {testConnection.result.text}
-                </span>
-              )}
-            </div>
-          )}
         </>
       )}
     </>

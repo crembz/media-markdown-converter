@@ -1,0 +1,127 @@
+/* ── Settings category rail (PLAN.md D14) ──────────────────────────────────
+   Layout of the restructured Settings dialog: category rail + scrolling body
+   + sticky Cancel/Save footer. Deliberately NOT in styles.css — component-
+   owned, imported by src/components/ConfigPanel.tsx (the styles.modal.css /
+   styles.preview.css precedent). Like styles.modal.css it therefore lands
+   EARLIER in the bundle than styles.css, so nothing here re-declares an
+   existing styles.css class at same specificity: every rule lives in this
+   lane's own BEM blocks. The DIALOG itself (.modal-dialog--settings: width,
+   flex column, padding) is styled in styles.modal.css, where that skin
+   already lives; `--settings-pad` is set there and consumed here so the
+   footer bleeds edge-to-edge in both size tiers. Colours follow the C4 rule:
+   :root tokens and color-mix() only — no literals, no rgba(), no inline
+   styles. Non-colour values follow the D5 token scales. */
+
+/* Rail beside the panel body. The body owns the vertical scroll (the dialog
+   clips its own overflow), so the rail stays put without a sticky hack. */
+.settings-layout {
+  display: grid;
+  grid-template-columns: 9.5rem minmax(0, 1fr);
+  gap: var(--space-6);
+  flex: 1;
+  min-height: 0;
+}
+
+.settings-rail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  /* Long category names (or a short dialog) scroll the rail with the body
+     rather than overflowing the dialog's clip. */
+  overflow-y: auto;
+}
+
+/* An opt-out of the .btn-* and .form-group classes (D5: components that opt
+   out declare their own font). */
+.settings-rail__item {
+  font-family: inherit;
+  font-size: var(--text-md);
+  text-align: left;
+  padding: var(--space-2) var(--space-3);
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard);
+}
+
+.settings-rail__item:hover {
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+  color: var(--text);
+}
+
+/* The active category: raised surface, full-strength text, and an inset
+   accent bar (a border would shift the label; an inset shadow doesn't). */
+.settings-rail__item[aria-current='true'] {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: var(--weight-semibold);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.settings-body {
+  /* The dialog's only scroller. Sections are block-flow children. */
+  overflow-y: auto;
+  min-width: 0;
+}
+
+/* Wrapper ConfigPanel toggles with `hidden` (all sections stay MOUNTED —
+   see the ConfigPanel header note). No `display` is declared here so the UA
+   [hidden] rule survives; the explicit twin below keeps it true even if a
+   future rule adds display to the class. */
+.settings-panel {
+  padding-bottom: var(--space-2);
+}
+
+.settings-panel[hidden] {
+  display: none;
+}
+
+/* ── Sticky footer ──────────────────────────────────────────────────────────
+   The last flex child of the dialog column, so it is ALWAYS visible (the
+   old panel scrolled Save below the fold). Bleeds edge-to-edge via the
+   dialog's own padding variable and takes the --bg surface with a top hair-
+   line so scrolled content passes cleanly beneath it. */
+.settings-footer {
+  flex: none;
+  margin-inline: calc(var(--settings-pad, var(--space-8)) * -1);
+  padding-inline: var(--settings-pad, var(--space-8));
+  padding-bottom: var(--settings-pad, var(--space-8));
+  padding-top: var(--space-4);
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+}
+
+/* .config-actions carries margin-top for the pre-D14 in-flow row; in the
+   footer the hairline IS the separation. Two classes on this one element,
+   so the specificity beats styles.css's lone .config-actions regardless of
+   bundle order. */
+.config-actions.settings-footer {
+  margin-top: 0;
+  padding-top: var(--space-4);
+}
+
+/* ── Narrow windows (one 45rem tier, per D4/D5) ────────────────────────────
+   Below the 720 px minimum-width window the rail collapses into a
+   horizontal tab strip above the body; the body keeps the scroll. */
+@media (max-width: 45rem) {
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-4);
+  }
+
+  .settings-rail {
+    flex-direction: row;
+    overflow-x: auto;
+    /* Strip tabs get pill-ish padding and drop the column inset bar — an
+       underline is the horizontal idiom. */
+    border-bottom: 1px solid var(--border);
+    padding-bottom: var(--space-2);
+  }
+
+  .settings-rail__item[aria-current='true'] {
+    box-shadow: inset 0 -3px 0 var(--accent);
+  }
+}

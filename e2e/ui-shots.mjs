@@ -394,9 +394,16 @@ try {
     await sleep(500);
     await record(page, 'settings');
     await shot(page, '06-settings-top');
-    // D3 swapped the Settings overlay for a native <dialog> — scroll the
-    // open dialog (.config-panel survives only in builds before D3).
-    await page.evaluate(() => document.querySelector('.config-panel, dialog[open]')?.scrollTo(0, 99999));
+    // D3 swapped the Settings overlay for a native <dialog>; D14 moved the
+    // scroll from the dialog to its category body. NOTE the explicit
+    // fallback chain instead of one comma selector: querySelector walks in
+    // DOCUMENT order, and the dialog is an ancestor of .settings-body, so
+    // '.settings-body, dialog[open]' would return the (unscrollable) dialog.
+    await page.evaluate(() => {
+      const scroller =
+        document.querySelector('.settings-body') ?? document.querySelector('.config-panel, dialog[open]');
+      scroller?.scrollTo(0, 99999);
+    });
     await sleep(250);
     await shot(page, '07-settings-bottom');
     metrics.views['settings-bottom'] = await collect(page);

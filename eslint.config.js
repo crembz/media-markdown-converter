@@ -8,8 +8,10 @@ import reactHooks from 'eslint-plugin-react-hooks';
 export default tseslint.config(
   {
     // Build output, vendored assets, and the agent-driver tooling under
-    // .claude — none of it is app source.
-    ignores: ['dist/**', 'dist-electron/**', 'dist-cli/**', 'node_modules/**', 'public/**', '.tmp-release/**', 'scripts/**', '.claude/**', 'e2e/**'],
+    // .claude/.opencode (the .opencode/tmp scratch dir AGENTS.md tells agents
+    // to write into — e.g. one-off dev-mode probe scripts) — none of it is
+    // app source.
+    ignores: ['dist/**', 'dist-electron/**', 'dist-cli/**', 'node_modules/**', 'public/**', '.tmp-release/**', 'scripts/**', '.claude/**', '.opencode/**', 'e2e/**'],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,

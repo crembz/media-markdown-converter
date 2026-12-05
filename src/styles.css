@@ -488,7 +488,6 @@ body {
 .btn-danger,
 .btn-cancel,
 .btn-save,
-.btn-fetch,
 .btn-browse,
 .btn-clear,
 .btn-test,
@@ -505,7 +504,6 @@ body {
 .btn-danger:disabled,
 .btn-cancel:disabled,
 .btn-save:disabled,
-.btn-fetch:disabled,
 .btn-browse:disabled,
 .btn-clear:disabled,
 .btn-test:disabled,
@@ -636,8 +634,22 @@ body {
   cursor: pointer;
 }
 
-.form-group input[type='checkbox'] {
-  width: auto;
+/* Checkbox / radio controls (D14 a11y audit: ≥24 px hit area). The generic
+   .form-group chrome above would stretch them full-width with input chrome
+   around the native box, so this carves out a fixed control instead.
+   box-sizing is border-box repo-wide, and Chromium scales the native
+   checkbox/radio to the CONTENT box — so 1.5rem border-box minus 0.25rem
+   padding renders a compact 16px accent-colored box inside a 24px hit area.
+   border/background are cleared: the UA control carries its own chrome and
+   accent-color tints it per scheme. */
+.form-group input[type='checkbox'],
+.form-group input[type='radio'] {
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0.25rem;
+  flex: 0 0 auto;
+  border: none;
+  background: none;
   accent-color: var(--accent);
   cursor: pointer;
 }
@@ -1535,10 +1547,13 @@ body {
   gap: var(--space-2);
 }
 
+/* D14: "Required" is an informational label, not an error — it sits in the
+   muted label colour on a neutral tint. Real validation errors have their
+   own .error line below the field. */
 .required-badge {
   font-size: var(--text-xs);
-  background: var(--error);
-  color: var(--on-accent);
+  background: color-mix(in srgb, var(--text-muted) 14%, transparent);
+  color: var(--text-muted);
   padding: 1px var(--space-2);
   border-radius: var(--radius-sm);
   font-weight: var(--weight-semibold);
@@ -1554,10 +1569,8 @@ body {
   margin-bottom: var(--space-1);
 }
 
-.use-apikey-toggle input[type='checkbox'] {
-  width: 0.875rem;
-  height: 0.875rem;
-}
+/* (D14) The toggle's checkbox had a 14px size override here; the ≥24px
+   hit-area rule for .form-group checkboxes now sizes it — one home again. */
 
 .password-input {
   display: flex;
@@ -1597,22 +1610,7 @@ body {
   max-width: 12.5rem;
 }
 
-.btn-fetch {
-  background: var(--accent);
-  border: none;
-  color: var(--on-accent);
-  padding: var(--space-2) 0.875rem;
-  border-radius: var(--radius-md);
-  font-size: var(--text-md);
-  font-weight: var(--weight-semibold);
-  white-space: nowrap;
-  transition: opacity var(--motion-fast) var(--ease-standard);
-}
-
-.btn-fetch:hover:not(:disabled) {
-  opacity: 0.85;
-}
-
+/* Model-fetch failure line: the error text plus Retry (ProviderFields). */
 .fetch-error {
   display: flex;
   align-items: center;
@@ -1685,20 +1683,22 @@ body {
   gap: var(--space-2);
 }
 
+/* D14 button hierarchy: Browse is a utility control beside a field, not a
+   commit action — the flat surface skin of the Settings secondaries (the
+   .btn-test family). The panel's one accent-filled button is Save. */
 .btn-browse {
-  background: var(--accent);
-  border: none;
-  color: var(--on-accent);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
   padding: var(--space-2) 0.875rem;
   border-radius: var(--radius-md);
   font-size: var(--text-md);
-  font-weight: var(--weight-semibold);
   white-space: nowrap;
-  transition: opacity var(--motion-fast) var(--ease-standard);
+  transition: background var(--motion-fast) var(--ease-standard);
 }
 
 .btn-browse:hover {
-  opacity: 0.85;
+  background: var(--border);
 }
 
 .btn-clear {
@@ -1741,16 +1741,10 @@ body {
   padding-left: 1.125rem;
 }
 
-/* Per-section "Test connection" row: the button plus its explicit result
-   line (--ok/--error coloring of the fetchModelsNow outcome). */
-.test-connection {
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
-  margin-top: calc(var(--space-1) * -1);
-  margin-bottom: var(--space-4);
-}
-
+/* The Settings secondary-action skin (D14 button hierarchy): flat surface
+   over a hairline, shared by the merged per-side Connect buttons, Updates'
+   "Check for updates" and "Restart to install". Save is the panel's only
+   accent-filled button. */
 .btn-test {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -1766,17 +1760,27 @@ body {
   background: var(--border);
 }
 
-.test-connection__result {
+/* Inside a .model-row the button sits beside a .form-group input; match the
+   input's vertical padding so the row reads as one control height. */
+.model-row .btn-test {
+  padding-block: var(--space-2);
+}
+
+/* Connect outcome line (D14: the merged Fetch Models + Test connection —
+   the ModelFetchOutcome text rendered by ProviderFields under the model
+   row). Same role and --success/--error color roles as the old
+   .test-connection__result it replaces. */
+.connect-result {
   font-size: var(--text-xs);
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
 
-.test-connection__result--ok {
+.connect-result--ok {
   color: var(--success);
 }
 
-.test-connection__result--error {
+.connect-result--error {
   color: var(--error);
 }
 
