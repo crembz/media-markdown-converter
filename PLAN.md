@@ -165,7 +165,15 @@ Pre-flight: commit the uncommitted D19 + PLAN consolidation (it changes
   gate is explicit and NOT waived by the automated suite.
 - **D9.** Parked (see above).
 
-##### D6 · Keyboard shortcuts and platform-aware copy — S (frontend)
+##### D6 · Keyboard shortcuts and platform-aware copy — S (frontend) — ✅ done 2026-12-05 (opencode/qwen4-35b-a3b)
+- Measured after: pure arbiter `src/utils/hotkeys.ts` (chords strict — wrong
+  platform modifier, Alt or Shift makes a different chord; Delete only on a
+  batch row; zoom keys only with a preview showing and no modifiers but
+  Shift), `src/utils/platformGlyphs.ts`, one window-level listener in App,
+  `forwardRef` handles for the picker (ImageUploader) and zoom (ImagePreview),
+  Convert title names its shortcut. 351 tests (+34), lint warnings dropped to
+  1 (the ImagePreview one was eliminated by the zoom refactor — ConfigPanel:257
+  remains), e2e smoke green.
 - Add shortcuts: Ctrl/⌘+Enter converts, Ctrl/⌘+, opens Settings, Ctrl/⌘+O adds
   files, Delete removes the selected file, left and right change page, +, −
   and 0 zoom. Today the only key handlers are Escape in the two dialogs and
