@@ -1,0 +1,82 @@
+/* ── Window-level drop overlay (PLAN.md D13) ─────────────────────────────────
+   The "Drop to add" veil shown while an external FILE drag is over the window.
+   Component-owned file, imported by src/components/DropOverlay.tsx — the
+   styles.toasts.css / styles.modal.css / styles.preview.css precedent — so it
+   never fights a styles.css class. Colours are :root tokens and color-mix()
+   over them only; geometry comes from the D5 scales. */
+
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  /* The scale's reserved step for non-dialog overlays: above the fixed status
+     bar, below the native <dialog> top layer (Settings/the conflict dialog
+     paint on the top layer regardless and always cover this — which is the
+     point: no overlay while a dialog owns the screen). */
+  z-index: var(--z-dialog);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* LOAD-BEARING: the veil must never become the drop target. With pointer
+     events off, the drop lands on whatever is underneath — the uploader's
+     dropzone included — so the dropzone keeps claiming its own drops and no
+     file is ever ingested twice. */
+  pointer-events: none;
+  background-color: color-mix(in srgb, var(--bg) 82%, transparent);
+  animation: drop-overlay-in var(--motion-base) var(--ease-standard);
+}
+
+/* The dashed frame is what reads as "drop here" across the whole window; the
+   inset keeps it clear of the title bar and status bar. */
+.drop-overlay::after {
+  content: '';
+  position: absolute;
+  inset: var(--space-4);
+  border: 2px dashed color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: var(--radius-lg);
+}
+
+.drop-overlay__card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-6) var(--space-8);
+  text-align: center;
+  background-color: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  border-radius: var(--radius-lg);
+  box-shadow: var(--elevation-1);
+  color: var(--text);
+}
+
+.drop-overlay__icon {
+  color: var(--accent);
+}
+
+.drop-overlay__title {
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+}
+
+.drop-overlay__hint {
+  font-size: var(--text-md);
+  color: var(--text-muted);
+}
+
+@keyframes drop-overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Reduced motion (PLAN.md D1 philosophy, per-rule, no !important): the veil
+   loses its entrance and the dashed frame stops reacting; the affordance
+   itself stays visible — it carries information, not decoration. */
+@media (prefers-reduced-motion: reduce) {
+  .drop-overlay {
+    animation: none;
+  }
+}

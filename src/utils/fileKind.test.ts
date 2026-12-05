@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ACCEPT_BY_MIME_TYPE,
+  MIME_TYPES,
   getAudioMimeType,
   getFileKind,
   isAudioFile,
@@ -54,5 +56,31 @@ describe('mime types', () => {
 
   it('falls back to audio/mpeg for unknown audio input', () => {
     expect(getAudioMimeType('a.unknown')).toBe('audio/mpeg');
+  });
+});
+
+describe('ACCEPT_BY_MIME_TYPE', () => {
+  // D13: ImageUploader's dropzone `accept` map used to be a hand-written copy
+  // of this table (13 lines that had to be edited in lock-step with it).
+  it('is the exact inverse of MIME_TYPES — every extension, under its own type', () => {
+    const inverted = Object.entries(ACCEPT_BY_MIME_TYPE).flatMap(
+      ([mime, extensions]) => extensions.map((ext) => [ext, mime] as const),
+    );
+    expect(new Set(inverted.map(([ext]) => ext))).toEqual(new Set(Object.keys(MIME_TYPES)));
+    for (const [ext, mime] of inverted) {
+      expect(MIME_TYPES[ext]).toBe(mime);
+    }
+  });
+
+  it('groups the multi-spelling types the way the hand-written map did', () => {
+    expect(ACCEPT_BY_MIME_TYPE['image/jpeg']).toEqual(['.jpg', '.jpeg']);
+    expect(ACCEPT_BY_MIME_TYPE['image/tiff']).toEqual(['.tiff', '.tif']);
+    expect(ACCEPT_BY_MIME_TYPE['application/pdf']).toEqual(['.pdf']);
+  });
+
+  it('uses only type/subtype shapes react-dropzone will not warn about', () => {
+    for (const mime of Object.keys(ACCEPT_BY_MIME_TYPE)) {
+      expect(mime).toMatch(/^\w+\/[-+.\w]+$/);
+    }
   });
 });

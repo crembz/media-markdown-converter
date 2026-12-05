@@ -38,6 +38,23 @@ export const MIME_TYPES: Record<string, string> = {
 export const AUDIO_EXTENSIONS = Object.keys(AUDIO_MIME_TYPES);
 export const IMAGE_EXTENSIONS = Object.keys(IMAGE_MIME_TYPES);
 
+/**
+ * The exact inverse of MIME_TYPES — MIME type → its extensions — which is the
+ * shape react-dropzone's `accept` prop takes (ImageUploader). Derived rather
+ * than re-typed: this app used to keep a hand-written copy of the whole table
+ * in ImageUploader, and anything added here silently stopped being accepted by
+ * the dropzone, the browse dialog and the folder walk.
+ */
+export const ACCEPT_BY_MIME_TYPE: Record<string, string[]> = (() => {
+  const byMime: Record<string, string[]> = {};
+  for (const [extension, mime] of Object.entries(MIME_TYPES)) {
+    const list = byMime[mime];
+    if (list) list.push(extension);
+    else byMime[mime] = [extension];
+  }
+  return byMime;
+})();
+
 function extname(filenameOrPath: string): string {
   const base = filenameOrPath.split(/[\\/]/).pop() || filenameOrPath;
   const dotIndex = base.lastIndexOf('.');

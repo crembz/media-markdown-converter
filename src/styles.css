@@ -168,7 +168,7 @@
      --z-dialog is reserved for anything that ever replaces one. */
   --z-content: 1; /* intra-component stacking (dropzone content over its glow) */
   --z-status: 100; /* fixed status bar */
-  --z-dialog: 1000; /* non-dialog overlays (nothing uses it today) */
+  --z-dialog: 1000; /* non-dialog overlays: the toast region (D10) and the window drop veil (D13) */
 }
 
 /* D7: App.tsx sets data-theme on <html> to the RESOLVED scheme ('light' |
@@ -929,6 +929,10 @@ body {
   text-align: left;
   line-height: inherit;
   color: inherit;
+  /* D13: the running row's progress line is absolutely positioned against the
+     row (and clipped by the radius), so the row is the containing block. */
+  position: relative;
+  overflow: hidden;
 }
 
 .batch-file:hover {
@@ -1039,6 +1043,126 @@ body {
   font-size: var(--text-xs);
   color: var(--error);
   overflow-wrap: anywhere;
+}
+
+/* ── D13: queue management ────────────────────────────────────────────────
+   The header's action group, the per-row remove control, the media-type glyph
+   and the running row's progress line. */
+
+/* "Add files" + "Clear" share the header's right edge. */
+.batch-view__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* A row is now a flex LINE: the row button plus its remove control as a
+   SIBLING (a <button> inside the row <button> would be invalid HTML). The
+   × keeps its slot at every opacity so hovering never reflows the list. */
+.batch-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.batch-row > .batch-file {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* Revealed on row hover and on keyboard focus anywhere in the row
+   (focus-within covers tabbing straight onto the ×); keyboard-only users who
+   prefer the key keep D6's Delete chord on a focused row. `hover: none` hosts
+   (touch) get it always-on: an affordance that only appears on hover would be
+   unreachable there. */
+.batch-row__remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: var(--control-height-md);
+  height: var(--control-height-md);
+  padding: 0;
+  /* No .btn-* skin, so the component declares its own font (D5 scoping). */
+  font-family: inherit;
+  color: var(--text-muted);
+  background-color: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard),
+    background-color var(--motion-fast) var(--ease-standard);
+}
+
+.batch-row:hover .batch-row__remove,
+.batch-row:focus-within .batch-row__remove {
+  opacity: 1;
+}
+
+/* Removal is destructive, so it borrows the --error family the destructive
+   conflict-dialog action uses — never a fresh literal. */
+.batch-row__remove:hover {
+  color: var(--error);
+  background-color: color-mix(in srgb, var(--error) 14%, transparent);
+}
+
+@media (hover: none) {
+  .batch-row__remove {
+    opacity: 1;
+  }
+}
+
+/* The media-type glyph is decoration beside the row's own word
+   (.batch-file__pages), which stays the accessible carrier. */
+.file-type-icon {
+  flex-shrink: 0;
+  margin-right: var(--space-2);
+  color: var(--text-muted);
+}
+
+/* Progress line along the bottom of a RUNNING row. The focused job's bar is
+   determinate (App's convertingPage); every other running row is the
+   indeterminate sweep, because App tracks nothing more per background job than
+   "running" — and a single-page document or a not-yet-started recording has no
+   fraction worth promising (utils/runSummary.progressPercent returns 0 for
+   those on purpose, the D12 lesson about a bar pinned at either end). */
+.batch-file__progress {
+  position: absolute;
+  left: var(--space-4);
+  right: var(--space-4);
+  bottom: var(--space-1);
+  height: 3px;
+  overflow: hidden;
+  border-radius: var(--radius-full);
+  background-color: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.batch-file__progress-fill {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: var(--radius-full);
+  background-color: var(--accent);
+  transition: width var(--motion-slow) var(--ease-standard);
+}
+
+.batch-file__progress--indeterminate .batch-file__progress-fill {
+  width: 30%;
+  /* A keyframe loop, so its own cadence rather than the interaction tokens
+     (the spinner/pulse precedent in the D5 motion comment). */
+  animation: batch-row-sweep 1.1s var(--ease-standard) infinite;
+}
+
+@keyframes batch-row-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    /* 333% of a 30%-wide fill lands its left edge exactly off the right end. */
+    transform: translateX(333%);
+  }
 }
 
 /* Conflict dialog CONTENT lives here; the dialog skin and the D3 group/
@@ -1723,6 +1847,15 @@ body {
   /* the running-row badge stops pulsing; it stays solid --accent */
   .batch-file__badge--running {
     animation: none;
+  }
+
+  /* the running row's indeterminate bar stops sweeping and parks mid-track, so
+     it still reads as "working, unknown fraction" rather than a stalled 0%
+     bar (D13; the determinate bar keeps its width transition — width-only,
+     not motion, per the rule above) */
+  .batch-file__progress--indeterminate .batch-file__progress-fill {
+    animation: none;
+    transform: translateX(150%);
   }
 
   /* the dropzone keeps its hover/active border and background feedback,

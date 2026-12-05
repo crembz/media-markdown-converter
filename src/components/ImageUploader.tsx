@@ -12,9 +12,19 @@
 // existing webUtils.getPathForFile logic resolves their disk paths exactly
 // like a loose-file drop; clipboard blobs have no path and land on the ''
 // path-less fallback.
+//
+// Since D13 this component is ONE of two drop surfaces: while it is mounted its
+// dropzone keeps owning drops on its own subtree (so a one-file drop still
+// yields the rich single-file preview), and everything outside it — the moment
+// a preview or the batch list replaces it, and every pixel of chrome while it
+// is up — belongs to the window-level layer in src/hooks/useWindowDrop.ts,
+// which routes through the same collectDroppedFiles funnel and App's merge
+// rules. The hand-off is the `preventDropOnDocument: false` option below; read
+// that comment before changing either side.
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useState } from 'react';
 import { useDropzone, type DropEvent, type DropzoneOptions } from 'react-dropzone';
-import { isAudioFile } from '../utils/fileKind';
+import { ACCEPT_BY_MIME_TYPE, isAudioFile } from '../utils/fileKind';
+import { resolveDiskPath } from '../utils/diskPath';
 import { resizeIfNeeded } from '../utils/image';
 import {
   WALK_MAX_FILES,
@@ -52,22 +62,9 @@ interface ImageUploaderProps {
   onError?: (message: string) => void;
 }
 
-const ACCEPTED_TYPES: Record<string, string[]> = {
-  'image/png': ['.png'],
-  'image/jpeg': ['.jpg', '.jpeg'],
-  'image/gif': ['.gif'],
-  'image/bmp': ['.bmp'],
-  'image/tiff': ['.tiff', '.tif'],
-  'image/webp': ['.webp'],
-  'application/pdf': ['.pdf'],
-  'audio/mpeg': ['.mp3'],
-  'audio/wav': ['.wav'],
-  'audio/mp4': ['.m4a'],
-  'audio/flac': ['.flac'],
-  'audio/ogg': ['.ogg'],
-  'audio/webm': ['.webm'],
-  'audio/aac': ['.aac'],
-};
+// The dropzone's accept filter, derived from the fileKind table (the single
+// home of "the app can convert this") — see ACCEPT_BY_MIME_TYPE.
+const ACCEPTED_TYPES = ACCEPT_BY_MIME_TYPE;
 
 async function readFileAsDataUri(file: File): Promise<string> {
   return new Promise<string>((resolve, reject) => {
@@ -94,20 +91,9 @@ async function processUploadedImage(file: File, dataUri: string): Promise<string
 
 /**
  * Absolute disk path of a File, or '' when it has none (path-less fallback).
- * Resolved through the preload bridge rather than the non-standard File.path,
- * which Electron removed in v32. Wrapped in try/catch because the bridge only
- * knows Files that came from a real drop or dialog — a clipboard-pasted File
- * is synthesized in the renderer and webUtils.getPathForFile rejects it,
- * which here simply means "no path", the same outcome as a path-less drop.
+ * The shared src/utils/diskPath.ts helper now serves this file and the
+ * window-level drop layer alike.
  */
-function resolveDiskPath(file: File): string {
-  if (typeof window.electronAPI === 'undefined') return '';
-  try {
-    return window.electronAPI.getPathForFile(file);
-  } catch {
-    return '';
-  }
-}
 
 const ImageUploader = forwardRef<ImageUploaderHandle, ImageUploaderProps>(function ImageUploader(
   { onImageSelect, onPdfSelect, onAudioSelect, onFilesSelected, onLoadingState, onError },
@@ -225,7 +211,28 @@ const ImageUploader = forwardRef<ImageUploaderHandle, ImageUploaderProps>(functi
   );
 
   const dropzoneOptions = useMemo<DropzoneOptions>(
-    () => ({ onDrop, accept: ACCEPTED_TYPES, multiple: true, getFilesFromEvent }),
+    () => ({
+      onDrop,
+      accept: ACCEPTED_TYPES,
+      multiple: true,
+      getFilesFromEvent,
+      // D13 — the single-ingestion contract with the window-level drop layer
+      // (src/hooks/useWindowDrop.ts), measured against Chromium/Electron 45
+      // rather than assumed: react-dropzone's root handlers are delegated at
+      // the React root container, which sits BELOW `window` in the bubble
+      // chain, so this dropzone always claims a drop on its own subtree first
+      // (preventDefault → the window layer reads defaultPrevented and stands
+      // down). But react-dropzone's DEFAULT preventDropOnDocument also attaches
+      // its OWN document-level dragover/drop handlers that preventDefault
+      // EVERY drop in the document, claimed or not — measured: with the default
+      // true, a drop on the status bar arrived at window already
+      // defaultPrevented:true, i.e. indistinguishable from a claim, and the
+      // window layer would have skipped every drop outside the dropzone (the
+      // exact bug this lane exists to fix). Turning it off hands the outside-
+      // the-dropzone case to the window layer, which cancels the navigation
+      // default itself (utils/windowDrop.shouldCancelDropDefault).
+      preventDropOnDocument: false,
+    }),
     [onDrop, getFilesFromEvent],
   );
 

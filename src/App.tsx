@@ -38,11 +38,13 @@ import StatusBar from './components/StatusBar';
 import CommandBar from './components/CommandBar';
 import SetupState from './components/SetupState';
 import ConfigPanel from './components/ConfigPanel';
+import DropOverlay from './components/DropOverlay';
 import LiveOutputPanel from './components/LiveOutputPanel';
-import BatchFileList from './components/BatchFileList';
+import BatchFileList, { type RunningRowProgress } from './components/BatchFileList';
 import Toasts from './components/Toasts';
 import Modal from './components/Modal';
 import { useResizablePanel } from './hooks/useResizablePanel';
+import { useBatchIngest } from './hooks/useBatchIngest';
 
 type ConflictStrategy = 'rename' | 'overwrite' | 'skip';
 
@@ -334,7 +336,10 @@ export default function App() {
   // ── D10 toast helpers ─────────────────────────────────────────────────────
   // Thin setState wrappers over the pure utils/toasts.ts reducers; both are
   // stable so ToastCard's auto-dismiss timers never restart on App re-renders
-  // (App re-renders on every flushed streaming batch).
+  // (App re-renders on every flushed streaming batch). D13 added a second
+  // caller with the same needs: the ingestion notices (hooks/useBatchIngest)
+  // are app feedback, not run state — the status bar's error branch outranks
+  // every status line there is, so a drop notice must not go through setError.
   const pushRunToast = useCallback((tone: ToastTone, text: string) => {
     const id = ++toastSeqRef.current;
     setToasts((prev) => appendToast(prev, { id, tone, text }));
@@ -572,6 +577,28 @@ export default function App() {
     });
     return additions.map((_, i) => start + i);
   }, [resetConversionState]);
+
+  // ── D13: drop anywhere + the batch's own browse dialog ─────────────────────
+  // One ingestion path for files that arrive while something is already on
+  // screen: the whole window accepts drops (DropOverlay is the only visual for
+  // it) and the batch list's "Add files" opens a picker. Both funnel through
+  // mergePathsIntoBatch — the very rules the open-with and watch-folder
+  // channels use — so a batch fills identically however the files arrived, and
+  // nothing auto-converts: a drop during a run queues rows behind it, and a
+  // drop after a finished run is the "new input" that re-arms Convert.
+  const { isFileDragActive, openFilePicker: openMediaFilePicker } = useBatchIngest({
+    mergePaths: mergePathsIntoBatch,
+    runIsDone: batchStatus === 'done',
+    onArriveAfterRun: resetConversionState,
+    // The toast region, deliberately not setError: StatusBar's `error` branch
+    // outranks every status line, so mid-run a drop notice would have replaced
+    // "Processing files…" and then the completion summary, and announced itself
+    // with role="alert" over the run's own polite live region (measured — see
+    // the run-state probe path recorded in .opencode/tmp/frontend-d13.md).
+    // Ingestion problems are app feedback: ephemeral, self-dismissing. A
+    // successful queue says nothing at all; the new rows are the feedback.
+    notice: useCallback((text: string) => pushRunToast('status', text), [pushRunToast]),
+  });
 
   // OS-opened files (lane E's queue, lane G's delivery): pull the launch
   // queue once and subscribe to later pushes. Both may carry the same paths
@@ -1545,26 +1572,32 @@ export default function App() {
   }, [isProcessing, batchStatus, batchFiles, outcomes, rowView, handleSelectBatchFile]);
 
   /**
-   * D6: Delete removes the selected batch row (the keydown listener only
-   * fires this while a row holds focus — see the targetIsBatchRow gate in
-   * utils/hotkeys). Outcomes are index-aligned with the rows, so the badge
-   * slot is spliced at the same index or every remaining badge would sit on
-   * the wrong file. The clamped successor row inherits the selection and —
-   * because handleSelectBatchFile keeps "the preview mirrors the selection"
-   * (and Clear's visibility keys off it) — its page source loads under the
-   * same stale-click guard. Deleting the last row falls back to the full
-   * teardown a Clear runs. Note: focus lands on <body> afterwards (the
-   * focused row is gone) — inherent to removing the focused element;
-   * arrows/click re-focus a row, and D2's row handlers pick it up there.
+   * D6 (Delete key) + D13 (the row's × control) — ONE removal path, so the two
+   * controls cannot drift. Delete removes the selected batch row (the keydown
+   * listener only fires this while a row holds focus — see the targetIsBatchRow
+   * gate in utils/hotkeys); the × names its own row. Outcomes are index-aligned
+   * with the rows, so the badge slot is spliced at the same index or every
+   * remaining badge would sit on the wrong file. The clamped successor row
+   * inherits the selection and — because handleSelectBatchFile keeps "the
+   * preview mirrors the selection" (and Clear's visibility keys off it) — its
+   * page source loads under the same stale-click guard. Deleting the last row
+   * falls back to the full teardown a Clear runs. Note: focus lands on <body>
+   * afterwards (the focused row is gone) — inherent to removing the focused
+   * element; arrows/click re-focus a row, and D2's row handlers pick it up
+   * there. The × path hands focus to the successor itself (BatchFileList owns
+   * that, the index being a DOM concern of the list).
+   *
+   * D13 widens it past the Delete gate in one way: an INVALID row (null entry)
+   * is removable too, because the × is the only way to get a failed-to-load
+   * entry out of the list. The Delete chord can never reach one (canDeleteShortcut
+   * requires a valid selection), so its behaviour is unchanged.
    */
-  const handleDeleteSelectedRow = useCallback(() => {
+  const handleRemoveRow = useCallback((index: number) => {
     // The ref, not the state closure: a watch-folder append updates the ref
     // in the same tick it queues the state (mergePathsIntoBatch), so the
     // delete always sees the latest batch.
     const files = batchFilesRef.current;
-    const index = currentFileIndex;
-    const file = files[index];
-    if (!file) return;
+    if (index < 0 || index >= files.length) return;
 
     const nextFiles = files.filter((_, i) => i !== index);
     // Sync mirror before the state commit — the same pattern
@@ -1573,6 +1606,14 @@ export default function App() {
     batchFilesRef.current = nextFiles;
     setBatchFiles(nextFiles);
     setOutcomes((prev) => prev.filter((_, i) => i !== index));
+    // D12's row view holds a batch INDEX: the viewed row going away closes the
+    // panel, and rows removed before it shift that index onto a different file
+    // (the snapshot text/outputPath stay valid — only the highlight would lie).
+    setRowView((prev) => {
+      if (!prev) return prev;
+      if (prev.index === index) return null;
+      return prev.index > index ? { ...prev, index: prev.index - 1 } : prev;
+    });
 
     if (nextFiles.length === 0) {
       // Last row gone: the teardown a full Clear runs, plus the selection
@@ -1611,7 +1652,12 @@ export default function App() {
         if (seq !== selectSeqRef.current) return;
         setError(err instanceof Error ? err.message : 'Failed to load file preview');
       });
-  }, [currentFileIndex, resetConversionState, openPageSourceFromPath, replacePreview]);
+  }, [resetConversionState, openPageSourceFromPath, replacePreview]);
+
+  const handleDeleteSelectedRow = useCallback(
+    () => handleRemoveRow(currentFileIndex),
+    [handleRemoveRow, currentFileIndex],
+  );
 
   const dismissConflictDialog = useCallback(() => {
     // Dismissing a watch run's dialog drops that run — its entries stay in
@@ -1646,6 +1692,12 @@ export default function App() {
 
   const hasPreview = preview !== null;
   const hasBatchFiles = batchFiles.length > 0;
+  // D13: App's own browse dialog (hooks/useMediaFilePicker) covers the views
+  // where the uploader — and with it the app's only dropzone input — is NOT
+  // mounted: a batch or a preview is showing. Read at render (state, not a
+  // ref) so the shortcut effect below can list it as a dependency; the
+  // uploader's ref stays an event-time read, as it has always been.
+  const appPickerShowing = hasBatchFiles || hasPreview;
   // D6: the ⌘-vs-Ctrl decision (chords AND the glyphs StatusBar/ImageUploader
   // render) routes through utils/platformGlyphs — one home, never two opinions.
   const isMac = isDarwin(window.electronAPI?.platform);
@@ -1683,6 +1735,19 @@ export default function App() {
           ? 'Conversion finished — load new files to convert again.'
           : null;
   const canConvertShortcut = convertBlocked === null && !isRunning;
+  const runningRowProgress = useMemo<RunningRowProgress | null>(() => {
+    // App tracks exactly ONE progress slot: the focused job's convertingPage
+    // (background workers stream into a no-op by design, and nothing per-job
+    // exists to thread through runPool). So the focused running row is the only
+    // one that can be determinate; the rest get the indeterminate line.
+    if (!isRunning) return null;
+    if (outcomes[currentFileIndex]?.status !== 'running') return null;
+    return {
+      index: currentFileIndex,
+      current: convertingPage?.current ?? 0,
+      total: convertingPage?.total ?? 0,
+    };
+  }, [isRunning, outcomes, currentFileIndex, convertingPage]);
   // Delete's gate: a valid row is selected AND no run is in flight —
   // removing a row mid-run would shift the indices the running jobs mark
   // their outcomes under.
@@ -1725,8 +1790,9 @@ export default function App() {
           hasSelection: canDeleteShortcut,
           canConvert: canConvertShortcut,
           // The picker only exists while the uploader (and its hidden
-          // input) is mounted — batch/preview views have no picker.
-          canOpenFilePicker: uploaderRef.current != null,
+          // input) is mounted — and, since D13, wherever App's own browse
+          // dialog is the picker instead (batch/preview views).
+          canOpenFilePicker: uploaderRef.current != null || appPickerShowing,
         },
         {
           key: event.key,
@@ -1753,7 +1819,9 @@ export default function App() {
           setShowConfig(true);
           break;
         case 'openFilePicker':
-          uploaderRef.current?.openFilePicker();
+          // Whichever picker the current view owns (see canOpenFilePicker).
+          if (uploaderRef.current) uploaderRef.current.openFilePicker();
+          else openMediaFilePicker();
           break;
         case 'deleteSelected':
           handleDeleteSelectedRow();
@@ -1771,7 +1839,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isMac, canConvertShortcut, canDeleteShortcut, handleConvertWithFolder, handleDeleteSelectedRow]);
+  }, [isMac, canConvertShortcut, canDeleteShortcut, appPickerShowing, openMediaFilePicker, handleConvertWithFolder, handleDeleteSelectedRow]);
 
   const validFileCount = useMemo(
     () => batchFiles.reduce((n, file) => (file ? n + 1 : n), 0),
@@ -1833,6 +1901,10 @@ export default function App() {
       outcomes={outcomes}
       viewedIndex={rowView?.index ?? null}
       showClear={!hasPreview && !pdfLoading}
+      onAddFiles={openMediaFilePicker}
+      onRemove={handleRemoveRow}
+      canRemove={!isRunning}
+      progress={runningRowProgress}
       onSelect={handleSelectRow}
       onClear={handleRemoveImage}
     />
@@ -2025,11 +2097,22 @@ export default function App() {
         </Modal>
       )}
 
+      {/* D13: the whole window is a drop target while the app can take files.
+          The veil is pointer-events: none (see styles.dropoverlay.css), so it
+          never steals a drop from the dropzone underneath it, and it appears
+          only for a FILE drag with no dialog open — hooks/useWindowDrop decides
+          that through the pure utils/windowDrop rules. Files it accepts merge
+          into the batch exactly like open-with/watch arrivals; nothing
+          auto-converts. It shares the toast region's z (--z-dialog), so it is
+          mounted BEFORE Toasts: at equal stacking level the later node paints
+          on top, and a run's completion toast must not be dimmed under a veil. */}
+      {isFileDragActive && <DropOverlay isRunning={isRunning} />}
+
       {/* D10 toast region — fixed, above the status bar (z-index --z-dialog);
           position and stacking live in the component-owned styles.toasts.css,
-          so placement in this tree is irrelevant. Run-level feedback only:
-          one summary toast per finished run, one per run-level fatal error —
-          never per file. */}
+          so placement in this tree is irrelevant except for the ordering above.
+          Run-level feedback plus (D13) ingestion notices: one summary toast per
+          finished run, one per run-level fatal error — never per file. */}
       <Toasts toasts={toasts} onDismiss={handleDismissToast} onExpire={handleExpireToast} />
     </div>
   );

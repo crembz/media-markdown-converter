@@ -14,7 +14,9 @@
  *                                    Convert button's enable condition)
  *   Ctrl/⌘+,     → open Settings    (always available)
  *   Ctrl/⌘+O     → open file picker (gated on `canOpenFilePicker` — the
- *                                    uploader that owns the picker must be mounted)
+ *                                    uploader's input while it is mounted,
+ *                                    App's own browse dialog after D13 takes
+ *                                    over in the batch/preview views)
  *   Delete       → remove the selected batch row — ONLY while the keypress
  *                  landed on a batch row (`targetIsBatchRow`); rows are
  *                  buttons, never editable, so the editable gate above
@@ -84,7 +86,9 @@ export interface HotkeyContext {
   /** The Convert button would be enabled (config exists + a file is loaded
    *  + a writable output target + not done/processing). */
   canConvert: boolean;
-  /** The file picker can be opened (the uploader owning it is mounted). */
+  /** The file picker can be opened: either the uploader's dropzone input is
+   *  mounted, or a batch/preview view is up and App's own browse dialog is the
+   *  picker (D13). */
   canOpenFilePicker: boolean;
 }
 

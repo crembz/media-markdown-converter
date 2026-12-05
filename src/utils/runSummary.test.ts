@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatClock, formatWallClock, runTotalsText, watchRunText } from './runSummary';
+import { formatClock, formatWallClock, progressPercent, runTotalsText, watchRunText } from './runSummary';
 
 describe('runTotalsText', () => {
   it('joins the non-zero parts in converted/skipped/failed order', () => {
@@ -61,5 +61,31 @@ describe('formatClock', () => {
   it('floors and clamps negatives to zero', () => {
     expect(formatClock(42.9)).toBe('00:42');
     expect(formatClock(-5)).toBe('00:00');
+  });
+});
+
+describe('progressPercent', () => {
+  // D13: the running batch row's determinate bar.
+  it('rounds a real multi-unit total', () => {
+    expect(progressPercent(1, 4)).toBe(25);
+    expect(progressPercent(2, 3)).toBe(67);
+    expect(progressPercent(4, 4)).toBe(100);
+  });
+
+  it('reports 0 (render as indeterminate) for anything that is not a multi-unit total', () => {
+    // {0, 0} is the audio start and 1-of-1 is a single-page document — a bar
+    // pinned at either end before the first token reads as done/hung, which is
+    // exactly what D12 removed from the live panel.
+    expect(progressPercent(0, 0)).toBe(0);
+    expect(progressPercent(1, 1)).toBe(0);
+    expect(progressPercent(1, 0)).toBe(0);
+    expect(progressPercent(0, 1)).toBe(0);
+  });
+
+  it('clamps out-of-range and non-finite input into 0–100', () => {
+    expect(progressPercent(-3, 5)).toBe(0);
+    expect(progressPercent(9, 5)).toBe(100);
+    expect(progressPercent(NaN, 5)).toBe(0);
+    expect(progressPercent(2, Infinity)).toBe(0);
   });
 });

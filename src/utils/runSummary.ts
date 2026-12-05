@@ -64,6 +64,20 @@ export function formatClock(totalSeconds: number): string {
 }
 
 /**
+ * A determinate progress bar's width for "unit `current` of `total`" (1-based
+ * units — pages of a document, chunks of a long recording). Clamped to 0–100
+ * and 0 for anything that is NOT a real multi-unit total: the {0, 0} audio
+ * start and a single-page document report no meaningful fraction, and a bar
+ * pinned at 0% or 100% before the first token is exactly the misreading D12
+ * removed from the live panel. Callers render the INDETERMINATE line for 0.
+ */
+export function progressPercent(current: number, total: number): number {
+  if (!Number.isFinite(current) || !Number.isFinite(total) || total <= 1) return 0;
+  const percent = Math.round((Math.max(0, current) / total) * 100);
+  return Math.min(100, Math.max(0, percent));
+}
+
+/**
  * The StatusBar's persistent last-auto-run line's data: when the last watch
  * (auto) run completed and its two-count report. App owns it — set on
  * watch-run completion, session-persistent (loading new input never clears
