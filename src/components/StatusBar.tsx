@@ -236,6 +236,10 @@ function StatusBar({
 
 function Spinner(): React.ReactElement {
   return (
+    // D17: no inline style here. It used to carry `animation: spin 1s` +
+    // margin, which beat the .status-bar__spinner class's 0.6s cadence and
+    // defeated the reduced-motion `animation: none` (inline beats the
+    // stylesheet). Animation, gap and cadence now live in the class only.
     <svg
       className="status-bar__spinner"
       xmlns="http://www.w3.org/2000/svg"
@@ -247,7 +251,6 @@ function Spinner(): React.ReactElement {
       strokeWidth="2"
       strokeLinecap="round"
       strokeLinejoin="round"
-      style={{ animation: 'spin 1s linear infinite', marginRight: '0.5rem' }}
     >
       <path d="M12 2v4" />
       <path d="M12 18v4" />

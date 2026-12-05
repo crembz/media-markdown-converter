@@ -34,13 +34,19 @@
   color-scheme: light dark;
   /* Surfaces */
   --bg: light-dark(#eff1f5, #1e1e2e); /* base — app background */
-  --chrome: light-dark(#e6e9ef, #181825); /* mantle — top bar, status bar, modal base */
-  --bg-sunken: light-dark(#e6e9ef, #181825); /* mantle — recessed panels/rows; intentionally the
-                            same value as --chrome today, distinct role */
+  --chrome: light-dark(#e6e9ef, #181825); /* mantle — D17 chrome role: window furniture (top bar, command bar,
+                             status bar) and both dialogs */
+  --bg-sunken: light-dark(#e6e9ef, #181825); /* mantle — D17 sunken-well role: recessed panels/rows
+                            (batch rows, preview well, live panel, dropzone); intentionally the
+                             same value as --chrome today, distinct role */
   --surface: light-dark(#ccd0da, #313244); /* surface0 — inputs, cards, secondary buttons */
   /* Lines */
   --border: light-dark(#bcc0cc, #45475a); /* surface1 */
-  --overlay0: light-dark(#8c8fa1, #585b70); /* scrollbar-thumb hover, per the dark-theme skill.
+  --overlay0: light-dark(#8c8fa1, #585b70); /* PARKED by D17: was the ::-webkit-scrollbar-thumb:hover colour. The
+                             standard scrollbar-color property cannot express a
+                             hover state, so nothing consumes it now; kept (not
+                             deleted) for a future hover-expressible scrollbar
+                             API. Original note follows:
                             Light side is Latte overlay1, not overlay0: #9ca0b0 sits at only
                             1.9:1 on base, overlay1 keeps parity with dark's 2.5:1. */
   /* Text */
@@ -166,7 +172,7 @@
   /* ── Depth scale ─────────────────────────────────────────────────────
      Native <dialog> lives on the browser's top layer and needs no z-index;
      --z-dialog is reserved for anything that ever replaces one. */
-  --z-content: 1; /* intra-component stacking (dropzone content over its glow) */
+  --z-content: 1; /* intra-component stacking (.dropzone__content; its glow twin retired by D17) */
   --z-status: 100; /* fixed status bar */
   --z-dialog: 1000; /* non-dialog overlays: the toast region (D10) and the window drop veil (D13) */
 }
@@ -358,9 +364,15 @@ body {
   gap: var(--space-2);
 }
 
+/* Run spinner. D17: the StatusBar TSX used to carry `animation: spin 1s` +
+   margin as an INLINE style — it beat this class's 0.6s cadence AND the
+   reduced-motion `animation: none` below (inline wins over the stylesheet —
+   a D1 bug). All of it now lives here: loop keeps its literal cadence per
+   the D5 motion rule, the gap rides the spacing scale. */
 .status-bar__spinner {
   display: inline-block;
   vertical-align: middle;
+  margin-right: var(--space-2);
   color: var(--warning);
   width: 16px;
   height: 16px;
@@ -396,13 +408,18 @@ body {
    draggable top bar, so the D8 title-bar-overlay insets never reach it):
    file count — and the Convert block reason — on the left, the primary
    Convert action on the right, with Abort taking Convert's exact slot during
-   a run. The status bar keeps no run-level buttons since the same lane. */
+   a run. The status bar keeps no run-level buttons since the same lane.
+   D17: it is window furniture like the title bar and status bar, so it takes
+   the SAME chrome role — --chrome fill under its --surface hairline. The
+   content column below then reads as the clearly-delimited work surface
+   (base) rather than a seamless continuation of the strip above it. */
 .command-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
   padding: var(--space-2) var(--space-5);
+  background-color: var(--chrome);
   border-bottom: 1px solid var(--surface);
 }
 
@@ -665,27 +682,28 @@ body {
   color: var(--text-muted);
 }
 
-::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
-}
-
-::-webkit-scrollbar-track {
-  background: var(--bg);
-}
-
-::-webkit-scrollbar-thumb {
-  background: linear-gradient(180deg, var(--border), var(--surface));
-  border-radius: var(--radius-sm);
-  border: 2px solid var(--bg);
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: linear-gradient(180deg, var(--overlay0), var(--border));
-}
-
-::-webkit-scrollbar-corner {
-  background: var(--bg);
+/* Scrollbars (PLAN.md D17): the standard properties, declared APP-WIDE on the
+   universal selector — NOT on :root. Measured in Electron 45 / Chromium 156:
+   per CSS Scrollbars, scrollbar-color IS inherited but scrollbar-width is
+   NOT — a :root declaration computed scrollbar-width: auto on body and on
+   every real scroller (batch list, live panel, settings body, preview
+   container, dialog), i.e. it styles only the root element's own scrollbar
+   and regressed those scrollers to default width. Declaring BOTH properties
+   on * makes the pair read as one app-wide rule (scrollbar-color's own
+   inheritance simply becomes redundant — fine). Chromium ≥121 honours the
+   properties (Electron 45 ships Chromium 156 — the ui:shots cssSupport probe
+   and the orchestrator's computed-style check confirm), so the old
+   ::-webkit-scrollbar block is gone and NO webkit fallback is kept: a styled
+   ::-webkit-scrollbar pseudo-element actually DISABLES the standard
+   properties, so keeping both would be self-defeating. Both tokens are
+   light-dark() pairs, so both schemes follow. The retired block's
+   --overlay0 hover thumb has no standard-property equivalent (see the
+   token's :root comment — parked, not deleted). */
+*,
+*::before,
+*::after {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) var(--bg);
 }
 
 .image-uploader {
@@ -695,6 +713,11 @@ body {
   gap: var(--space-4);
 }
 
+/* Sunken well (D17): flat --bg-sunken under the dashed border. Hover/active
+   feedback is COLOUR ONLY — border and tint, no lift, no glow, no icon
+   scale — so it reads identically under prefers-reduced-motion and the
+   transition names exactly the two properties that change (the old `all`
+   swept transform/box-shadow on a schedule that fit nothing). */
 .dropzone {
   width: 100%;
   min-height: 240px;
@@ -704,53 +727,30 @@ body {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: all var(--motion-base) var(--ease-standard);
+  transition: border-color var(--motion-base) var(--ease-standard),
+    background-color var(--motion-base) var(--ease-standard);
   position: relative;
   overflow: hidden;
-  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 2%, transparent), color-mix(in srgb, var(--accent) 5%, transparent));
-}
-
-.dropzone::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(circle at center, color-mix(in srgb, var(--accent) 8%, transparent), transparent 70%);
-  opacity: 0;
-  transition: opacity var(--motion-slow) var(--ease-standard);
+  background-color: var(--bg-sunken);
 }
 
 .dropzone:hover {
   border-color: var(--accent);
-  background-color: color-mix(in srgb, var(--accent) 8%, transparent);
-  transform: translateY(-2px);
-  box-shadow: 0 8px 24px color-mix(in srgb, var(--accent) 15%, transparent);
-}
-
-.dropzone:hover::before {
-  opacity: 1;
+  background-color: color-mix(in srgb, var(--accent) 8%, var(--bg-sunken));
 }
 
 .dropzone--active {
   border-color: var(--accent);
-  background-color: color-mix(in srgb, var(--accent) 12%, transparent);
-  transform: scale(1.01);
-}
-
-.dropzone--active::before {
-  opacity: 1;
+  background-color: color-mix(in srgb, var(--accent) 12%, var(--bg-sunken));
 }
 
 /* Loading state (PLAN.md D5): the hook ImageUploader renders while dropped
    folders are walked or PDF pages rasterize had no rule at all. While busy,
-   the dropzone shows progress instead of the "click to browse" pointer and
-   stops lifting under the cursor. Deliberately after the hover rules so the
-   equal-specificity selectors win on order. */
+   the dropzone shows progress instead of the "click to browse" pointer.
+   Deliberately after the base rule so the equal-specificity cursor override
+   wins on order. */
 .dropzone--loading {
   cursor: progress;
-}
-
-.dropzone--loading:hover {
-  transform: none;
 }
 
 .dropzone__content {
@@ -763,13 +763,10 @@ body {
   z-index: var(--z-content);
 }
 
+/* D17: no hover transform here any more (and no transition to carry it) —
+   the dropzone's feedback is the border/tint pair alone. */
 .dropzone__icon {
   color: var(--accent);
-  transition: transform var(--motion-base) var(--ease-standard);
-}
-
-.dropzone:hover .dropzone__icon {
-  transform: scale(1.1);
 }
 
 .dropzone__text {
@@ -959,21 +956,12 @@ body {
   opacity: 0.7;
 }
 
-/* Per-file outcome rows (R2). Deliberately after --current so the terminal
-   result's border wins over the plain selection ring; colours use the :root
-   tokens, unlike the legacy blocks above. */
-.batch-file--converted {
-  border-color: var(--success);
-}
-
-.batch-file--failed {
-  border-color: var(--error);
-}
-
-.batch-file--skipped {
-  border-color: var(--text-muted);
-}
-
+/* Per-file outcome rows (R2). D17: the terminal outcomes' border colours are
+   GONE — converted/skipped/failed read from the StatusBadgeIcon's colour
+   alone (see .batch-file__badge--* below). BatchFileList still applies the
+   --converted/--skipped/--failed classes as state hooks; only --running
+   keeps a border: an in-flight affordance paired with the row's progress
+   line, distinct from terminal status. */
 .batch-file--running {
   border-color: var(--accent);
 }
@@ -982,8 +970,9 @@ body {
    live panel" — App's handleSelectRow. Token-only treatment: a hair of
    accent in the existing hover fill when openable, and a slightly deeper
    tint on the row whose output is currently up (the aria-pressed twin).
-   Deliberately NOT the converted green border again (that states the
-   outcome, not the click target) and no glyph — D17 owns icon work. */
+   Since D17 retired the converted green border, this hover accent is the
+   only accent signal on terminal rows besides the focused row's border —
+   the D12 "no double-signal" property holds with nothing left to avoid. */
 .batch-file--viewable {
   cursor: pointer;
 }
@@ -996,11 +985,15 @@ body {
   background-color: color-mix(in srgb, var(--accent) 14%, var(--bg-sunken));
 }
 
+/* D17: the badge is a StatusBadgeIcon SVG, not a text glyph — no font
+   metrics apply; the flex box centres the 16px icon on the row's text line.
+   The per-status classes below carry the colour (currentColor into the
+   stroke), never an inline style. */
 .batch-file__badge {
   flex-shrink: 0;
   margin-right: var(--space-2);
-  font-size: var(--text-md);
-  line-height: 1;
+  display: flex;
+  align-items: center;
 }
 
 .batch-file__badge--converted {
@@ -1017,9 +1010,9 @@ body {
 
 .batch-file__badge--running {
   color: var(--accent);
-  /* The .status-bar__spinner idiom adapted to a solid dot: a spinning
-     border ring is invisible on a filled glyph, so the shared `pulse`
-     keyframe does the "alive" signalling instead. */
+  /* The .status-bar__spinner idiom adapted to a line icon: the D17 circle
+     outline stays static and the shared `pulse` keyframe (wrapper span)
+     does the "alive" signalling via opacity. */
   animation: pulse 1.2s ease-in-out infinite;
 }
 
@@ -1509,11 +1502,12 @@ body {
 /* Decrypt-rescue notice (PLAN.md R1): the main process blanked these
    credentials on load because safeStorage could not decrypt them, but the
    rest of the config survived — name exactly what needs re-entry. Frame
-   and background take the --error accent over the panel background; the
-   sentence itself stays --text so it remains readable on the tint. It is
-   rendered INSIDE the Settings dialog, so it outlived the panel sweep. */
+   and background take the --error accent over the D17 dialog chrome
+   surface (--chrome — it renders inside the Settings dialog, whose fill
+   is now chrome, so the tint composites over that); the sentence itself
+   stays --text so it remains readable on the tint. */
 .config-panel__decrypt-notice {
-  background: color-mix(in srgb, var(--error) 12%, var(--bg));
+  background: color-mix(in srgb, var(--error) 12%, var(--chrome));
   border: 1px solid var(--error);
   border-radius: var(--radius-md);
   padding: var(--space-3) 0.875rem;
@@ -1835,9 +1829,13 @@ body {
    widths) are not motion and stay as-is. Lives at the end of the file so
    each override matches its base rule's specificity and wins on order.
    D5 removed the .overlay/.modal entries: those skins died with the D3
-   dialog swap, and styles.modal.css carries the dialog's own reduce block. */
+   dialog swap, and styles.modal.css carries the dialog's own reduce block.
+   D17 removed the dropzone entries: its hover/active feedback is now
+   colour-only (border + tint), so there is nothing left to reduce. */
 @media (prefers-reduced-motion: reduce) {
-  /* the run spinner stops (a static arc still reads as "busy") */
+  /* the run spinner stops (a static arc still reads as "busy"; D17 moved the
+     animation onto this class only — the StatusBar inline style used to beat
+     this override) */
   .status-bar__spinner {
     animation: none;
   }
@@ -1854,19 +1852,5 @@ body {
   .batch-file__progress--indeterminate .batch-file__progress-fill {
     animation: none;
     transform: translateX(150%);
-  }
-
-  /* the dropzone keeps its hover/active border and background feedback,
-     it just stops moving */
-  .dropzone:hover {
-    transform: none;
-  }
-
-  .dropzone--active {
-    transform: none;
-  }
-
-  .dropzone:hover .dropzone__icon {
-    transform: none;
   }
 }

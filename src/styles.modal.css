@@ -18,10 +18,16 @@
    properties resolve at computed-value time, so the earlier bundle
    position is irrelevant for token references. */
 
-/* Panel chrome — visual parity with the legacy `.modal` (the conflict
-   dialog's old skin). The global `* { margin: 0; padding: 0 }` reset
-   cancels the UA stylesheet's `margin: auto` on open dialogs, so the
-   centering margin must be restated here or a modal sticks to the top. */
+/* Panel chrome (PLAN.md D17 depth model): the dialog wears the SAME role as
+   the title/command/status bars — flat --chrome fill, ONE elevation shadow,
+   NO border (explicit `border: none` — the UA <dialog> border must stay
+   suppressed without it). This replaces the legacy `.modal` parity skin
+   (bg→chrome gradient + --surface hairline). The Settings dialog inherits
+   this treatment verbatim: conflict and Settings are deliberately identical
+   depth-wise, and the modifier below re-shapes layout only. The global
+   `* { margin: 0; padding: 0 }` reset cancels the UA stylesheet's
+   `margin: auto` on open dialogs, so the centering margin must be restated
+   here or a modal sticks to the top. */
 .modal-dialog {
   margin: auto;
   width: 90%;
@@ -29,9 +35,9 @@
   max-height: 80vh;
   overflow: auto;
   padding: var(--space-8);
-  background: linear-gradient(135deg, var(--bg), var(--chrome));
+  background-color: var(--chrome);
   color: var(--text);
-  border: 1px solid var(--surface);
+  border: none;
   border-radius: var(--radius-lg);
   box-shadow: var(--elevation-2);
   /* Enter/exit pair (Chromium 156: @starting-style + allow-discrete are
@@ -91,10 +97,13 @@
   }
 }
 
-/* Settings skin — parity with the legacy `.config-panel` (flat --bg,
-   no border, its own elevation). D14 restructured the CONTENT into a
-   category rail + scrolling body + sticky footer, which the dialog box
-   itself hosts as a flex column: heading/notice are fixed rows,
+/* Settings layout skin (PLAN.md D17): the DEPTH treatment is deliberately
+   identical to the conflict dialog — the chrome fill, the suppressed border,
+   the --radius-lg corner, and the single --elevation-2 shadow all inherit
+   from `.modal-dialog`; this block overrides layout only (the retired
+   flat --bg / elevation-1 parity skin is gone). D14 restructured the
+   CONTENT into a category rail + scrolling body + sticky footer, which the
+   dialog box itself hosts as a flex column: heading/notice are fixed rows,
    `.settings-layout` (styles.settings.css) takes the remaining height and
    hands its body the scroll (`overflow: hidden` here, not `auto` — with the
    footer always visible, letting the dialog scroll would scroll it away).
@@ -112,10 +121,6 @@
   flex-direction: column;
   overflow: hidden;
   padding: var(--settings-pad) var(--settings-pad) 0;
-  background: var(--bg);
-  border: none;
-  border-radius: var(--radius-lg);
-  box-shadow: var(--elevation-1);
 }
 
 /* The h2 every Modal is named by (aria-labelledby). Mirrors the retired

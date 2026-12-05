@@ -82,15 +82,17 @@
 /* ── Sticky footer ──────────────────────────────────────────────────────────
    The last flex child of the dialog column, so it is ALWAYS visible (the
    old panel scrolled Save below the fold). Bleeds edge-to-edge via the
-   dialog's own padding variable and takes the --bg surface with a top hair-
-   line so scrolled content passes cleanly beneath it. */
+   dialog's own padding variable and follows the dialog's D17 chrome fill
+   (--chrome, was --bg when the dialog body was --bg — dialog-interior
+   surfaces track the dialog's role switch) with a top hairline so scrolled
+   content passes cleanly beneath it. */
 .settings-footer {
   flex: none;
   margin-inline: calc(var(--settings-pad, var(--space-8)) * -1);
   padding-inline: var(--settings-pad, var(--space-8));
   padding-bottom: var(--settings-pad, var(--space-8));
   padding-top: var(--space-4);
-  background: var(--bg);
+  background: var(--chrome);
   border-top: 1px solid var(--border);
 }
 

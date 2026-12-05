@@ -3,6 +3,8 @@ import type { BatchFile } from '../types';
 import type { JobOutcome } from '../utils/outcomes';
 import { progressPercent } from '../utils/runSummary';
 import FileTypeIcon from './FileTypeIcon';
+import StatusBadgeIcon from './StatusBadgeIcon';
+import type { StatusBadgeStatus } from './StatusBadgeIcon';
 
 /** The focused running job's unit progress (pages of a document, chunks of a
  *  long recording). Anything else that is running renders the indeterminate
@@ -46,8 +48,11 @@ const TYPE_LABELS: Record<BatchFile['fileType'], string> = {
   image: 'Image',
 };
 
-// Row tint and badge per outcome status. Pending rows stay plain; invalid
-// (null) entries never become jobs and so never leave pending.
+// Row state class and badge per outcome status. Pending rows stay plain;
+// invalid (null) entries never become jobs and so never leave pending.
+// D17: the terminal statuses read from the BADGES icon's colour alone — the
+// row classes stay applied as state hooks, and only --running still carries
+// a border (the in-flight affordance).
 const STATUS_CLASS: Record<JobOutcome['status'], string | null> = {
   pending: null,
   running: 'batch-file--running',
@@ -56,11 +61,15 @@ const STATUS_CLASS: Record<JobOutcome['status'], string | null> = {
   failed: 'batch-file--failed',
 };
 
-const BADGES: Record<'running' | 'converted' | 'skipped' | 'failed', { glyph: string; title: string }> = {
-  running: { glyph: '●', title: 'Converting…' },
-  converted: { glyph: '✓', title: 'Converted' },
-  skipped: { glyph: '⏭', title: 'Skipped — output file already existed' },
-  failed: { glyph: '✗', title: 'Failed' },
+// D17: the standardised line-icon set (StatusBadgeIcon) replaces the old
+// text glyphs (● ✓ ⏭ ✗). Every title string stays byte-identical — it is
+// both the tooltip and the badge span's aria-label. Colour comes from the
+// batch-file__badge--${status} class; the icon draws with currentColor.
+const BADGES: Record<StatusBadgeStatus, { glyph: React.ReactNode; title: string }> = {
+  running: { glyph: <StatusBadgeIcon status="running" />, title: 'Converting…' },
+  converted: { glyph: <StatusBadgeIcon status="converted" />, title: 'Converted' },
+  skipped: { glyph: <StatusBadgeIcon status="skipped" />, title: 'Skipped — output file already existed' },
+  failed: { glyph: <StatusBadgeIcon status="failed" />, title: 'Failed' },
 };
 
 function badgeTitle(outcome: JobOutcome, fallback: string): string {
@@ -82,8 +91,11 @@ function badgeTitle(outcome: JobOutcome, fallback: string): string {
 //
 // D12: a converted row (one with a written .md) additionally opens its output
 // in the live panel — App decides that on onSelect; here it is a subtle
-// hover/selected treatment only (token colours, no icons: D17 owns the glyph
-// work, and the converted green border is not reused for the affordance).
+// hover/selected treatment only (token colours). D17 retired the converted
+// green border (the badge icon's colour now carries the terminal status), so
+// this accent hover is the only accent signal on a terminal row besides the
+// focused row's border — the affordance and the outcome no longer double-
+// signal.
 //
 // D13 (queue management): each row is wrapped in a `.batch-row` flex line that
 // holds the row button PLUS its remove control. The × is a SIBLING of the
@@ -191,9 +203,11 @@ function BatchFileList({ files, currentIndex, showClear, outcomes, viewedIndex, 
               >
                 {/* Decorative — .batch-file__type carries the same word for AT. */}
                 {file && <FileTypeIcon type={file.fileType} />}
-                {/* role="img" + aria-label: without it a screen reader reads the
-                    glyph itself ("heavy check mark" / "black circle") instead of
-                    what it stands for. ARIA allows naming a role="img" span. */}
+                {/* role="img" + aria-label carry the badge's accessible name —
+                    same strings as its tooltip. The D17 icon inside is
+                    aria-hidden, so AT reads the label and never a glyph
+                    description (the pre-D17 text glyphs were read verbatim:
+                    "heavy check mark" / "black circle"). */}
                 {badge && outcome && (
                   <span
                     className={`batch-file__badge batch-file__badge--${outcome.status}`}
