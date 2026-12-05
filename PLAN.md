@@ -39,8 +39,9 @@ Chromium 156. All line references below were verified against this commit.
 
 ### Wave D — Design modernisation (current)
 
-**Wave D Stage 1 (D0–D5) shipped 2026-12-05** — see the
-[Shipped index](#shipped-index). Stage 2 (D6–D9) is the next open work.
+**Wave D Stages 1–2 shipped 2026-12-05** (D0–D5, D19, D6–D8; D9 parked
+pending real-desktop hand checks) — see the [Shipped index](#shipped-index).
+**Stage 3 (D10–D16) is the current open work.**
 
 **Why this order.** Accessibility comes first because the fixes are small, the
 gap is the largest, and every later lane adds UI that must meet the same bar.
@@ -81,7 +82,7 @@ next open work.
 
 #### Stage 1 follow-up
 
-##### D19 · Modal focus hygiene (Stage-1 regression) — S (frontend) — ✅ done 2026-12-05 (uncommitted)
+##### D19 · Modal focus hygiene (Stage-1 regression) — S (frontend) — ✅ done 2026-12-05 (`ede5d65`)
 Post-land audit 2026-12-05 measured two Modal focus bugs in a live DOM:
 - The conflict dialog's initial focus landed on "Skip existing files"
   (first focusable), not on the `autoFocus`ed "Rename & process": React
@@ -180,6 +181,26 @@ Pre-flight: commit the uncommitted D19 + PLAN consolidation (it changes
 *(D6, D7 and D8 lane specs moved to the Shipped index.)*
 
 #### Stage 3 — Layout and flow
+
+**Execution plan (2026-12-05).** Same pipeline as Stage 2: serial `opencode run
+--auto -m radiance/qwen4-35b-a3b` (no thinking), parent-run gates + one commit
+per lane. Order **D10 → D11 → D12 → D13 → D14 → D15 → D16** (the plan's
+"D13/D14/D15 in parallel" is impossible for opencode — one working tree — and
+they contend on `App.tsx`/`styles.css` anyway; D16 last touches every
+component's strings). Facts re-verified post-D8: `!hasConfig` is dead at
+`StatusBar.tsx:216` because `config.ts:120` always returns the default `openai`
+config (D11's premise holds); the bare `<audio controls>` sits at
+`ImagePreview.tsx:194` with an inline width style; `.live-output-panel__filename`
+at `styles.css:1062`; both Fetch/Test go through `recall.fetchModelsNow`
+(`ConfigPanel.tsx:636/732/796`); drop handling is dropzone-scoped
+(`ImageUploader.tsx:205-232` over `collectDroppedFiles`). App.tsx is now 1692
+lines, ConfigPanel 1111, styles.css 1544 — lanes must not grow App.tsx without
+extracting (D11's command bar and D13's drop layer are the likely offenders;
+component-scaffold pattern, component-owned CSS files where precedented).
+Two lanes add `ElectronAPI` members — D10 (notification) and D12
+(show-in-folder); each declares AND implements AND wires its member atomically
+(types+preload+main handler+caller), wire names frozen on landing.
+New per-lane floors: test count only grows; lint floor is now **1** warning.
 
 ##### D10 · Feedback that does not rely on hover — M (frontend + electron)
 - Add a toast region (`role="status"`) for run-level errors and completions.
