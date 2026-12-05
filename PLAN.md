@@ -215,7 +215,7 @@ New per-lane floors: test count only grows; lint floor is now **1** warning.
   summary (this carries over a TODO follow-up). The notification needs a new
   `ElectronAPI` member, so the electron lane lands the contract first.
 
-##### D11 · First run and the primary action — M (infra + frontend)
+##### D11 · First run and the primary action — M (infra + frontend) — ✅ done 2026-12-05 (`8225edd`)
 - Today a missing config still yields the default `openai` config
   (`src/services/config.ts:117`). The status bar therefore says "Ready", the
   "Configure your LLM provider" branch can never run
@@ -231,7 +231,7 @@ New per-lane floors: test count only grows; lint floor is now **1** warning.
   beside "N files loaded". Abort takes its place during a run.
 - Decided (point 4): command bar above the content.
 
-##### D12 · Status bar and live panel — M (frontend)
+##### D12 · Status bar and live panel — M (frontend) — ✅ done 2026-12-05 (`c4c80af`)
 - Status bar: keep the status on the left and replace the stacked pills on the
   right (`src/components/StatusBar.tsx:241-273`) with one summary chip (model,
   tokens, estimated cost). Move the elapsed time and the "Splitting recording"
