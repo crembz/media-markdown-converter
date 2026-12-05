@@ -138,7 +138,9 @@
    in styles.css (.conflict-dialog__actions .btn-secondary/.btn-primary) —
    the two selectors split coverage between them at different specificities,
    so any drift mis-sizes one button of the row. D5 hotfix moved both to
-   `flex: 1 1 auto` + trimmed padding-inline; see the long comment there. */
+   `flex: 1 1 auto` + trimmed padding-inline; see the long comment there —
+   notably the trim never makes all three share a line (the ~500px dialog
+   wraps the row 2+1 at every window width). */
 .conflict-dialog__actions > button {
   flex: 1 1 auto;
   min-width: 7.5rem;

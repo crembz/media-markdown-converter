@@ -885,8 +885,12 @@ body {
    so the row's own flex-wrap never fired. Basis is now `auto`: grow still
    stretches the row at full width, but each button's hypothetical width
    includes its text, so widths below simply WRAP instead of clipping.
-   padding-inline trims 16px to 12px (--space-3) so all three fit 1200px
-   with slack; vertical padding is untouched. */
+   padding-inline trims 16px to 12px (--space-3); vertical padding is
+   untouched. The trim does NOT make all three share a line: the dialog
+   content caps at ~31.25rem (500px), so even at a 1200px window width the
+   row measures ~210px + ~217px then ~434px and WRAPS 2+1 — three buttons
+   never fit one line inside the 500px dialog at any window width. nowrap
+   keeps each label single-line; flex-wrap supplies the 2+1 tier. */
 .conflict-dialog__actions .btn-secondary,
 .conflict-dialog__actions .btn-primary {
   flex: 1 1 auto;

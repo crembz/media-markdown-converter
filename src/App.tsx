@@ -1429,7 +1429,7 @@ export default function App() {
             <button type="button" className="btn-danger" onClick={() => startWithStrategy('overwrite')}>
               Overwrite existing
             </button>
-            <button type="button" className="btn-primary" autoFocus onClick={() => startWithStrategy('rename')}>
+            <button type="button" className="btn-primary" data-initial-focus onClick={() => startWithStrategy('rename')}>
               Rename &amp; process
             </button>
           </div>

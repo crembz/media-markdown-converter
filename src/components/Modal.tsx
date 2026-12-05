@@ -2,8 +2,10 @@
 // and the conflict dialog. showModal() does the heavy lifting the old
 // hand-rolled overlays got wrong: focus moves into the dialog, the rest of
 // the document goes inert (Tab cannot reach the window controls behind it,
-// clicks cannot land there), Esc runs the cancel step, and close() hands
-// focus back to the element focused before showModal(). There is
+// clicks cannot land there), Esc runs the cancel step, and a NATIVE close
+// hands focus back to the element focused before showModal() — a close the
+// unmount teardown performs does NOT (the manual restore in the mount
+// effect exists for exactly that gap). There is
 // deliberately NO click-outside handler: the backdrop is not a dismiss
 // affordance, because closing Settings that way used to discard edits
 // nobody had agreed to lose. A dialog whose close can be VETOED must guard
@@ -66,22 +68,42 @@ export default function Modal({ labelledBy, onClose, onCancel, onEscapeKeyDown, 
   // not mistaken for an in-dialog dismissal.
   const selfCloseRef = useRef(false);
 
-  // Mount → showModal(): focus moves in (honouring an `autoFocus` child —
-  // the conflict dialog focuses its least destructive option) and the
-  // browser remembers the current activeElement so close() can restore it.
-  // Teardown → close(): cleanup runs while the node is still in the DOM,
-  // so even parents that unmount instead of letting the dialog close
-  // (Settings Save, every conflict strategy button) get the native focus
-  // return to the opener.
+  // Mount → showModal(): focus moves into the dialog and the browser
+  // remembers the current activeElement so a native close (Esc) restores it.
+  // Two measured gaps that raw native behavior leaves, both patched here:
+  //  - React's `autoFocus` fires while the <dialog> is still closed
+  //    (display:none — focus() is a no-op) and the attribute is consumed, so
+  //    the intended initial target silently loses to the first focusable.
+  //    Children mark it with data-initial-focus instead; we focus it AFTER
+  //    showModal(). With no marker, native first-focusable behavior stands.
+  //  - Teardown → close(): cleanup runs while the node is still in the DOM,
+  //    but the native focus restore it queues lands after the node is gone,
+  //    so parents that unmount instead of letting the dialog close natively
+  //    (Settings Save, Cancel→Discard, every conflict strategy button) would
+  //    leave focus on <body>. Hence: capture the opener BEFORE showModal()
+  //    and restore it manually in cleanup — only when nothing else already
+  //    holds focus, so a native Esc close (which restored the opener itself
+  //    before cleanup runs) stays untouched.
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
-    selfCloseRef.current = false;
+    const opener = document.activeElement as HTMLElement | null;
+    // NO selfCloseRef reset here on purpose. dev (React.StrictMode) runs this
+    // effect twice; the teardown in between queues a `close` event that lands
+    // AFTER the re-run. A mount-time reset cleared the "our own close()" flag
+    // before that event arrived, the handler relayed it as a user dismissal,
+    // and the parent unmounted the dialog milliseconds after opening it —
+    // Settings appeared not to open at all in dev while prod (single invoke)
+    // worked. The flag is cleared only by the consumer in handleClose.
     if (!dialog.open) dialog.showModal();
+    dialog.querySelector<HTMLElement>('[data-initial-focus]')?.focus();
     return () => {
       if (dialog.open) {
         selfCloseRef.current = true;
         dialog.close();
+      }
+      if (opener && document.contains(opener) && opener !== document.activeElement) {
+        opener.focus();
       }
     };
   }, []);
