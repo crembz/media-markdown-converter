@@ -77,7 +77,7 @@ function BatchFileList({ files, currentIndex, showClear, outcomes, onSelect, onC
       <div className="batch-view__header">
         <span className="batch-view__count">{validCount} files loaded</span>
         {showClear && (
-          <button className="btn-secondary batch-view__clear" onClick={onClear}>
+          <button className="btn-secondary" onClick={onClear}>
             Clear
           </button>
         )}
