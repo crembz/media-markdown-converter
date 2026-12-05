@@ -76,6 +76,8 @@ seen; macOS and Windows window chrome was not.
 
 D0–D5 all shipped; the lane specs moved to the Shipped index with their
 commits. Stage 2 starts when Stage 1 has landed — which it has.
+Stage 2 has since shipped too (D6–D8, 2026-12-05; D9 parked): Stage 3 is the
+next open work.
 
 #### Stage 1 follow-up
 
@@ -112,7 +114,17 @@ any strategy button.
   Lesson for every future `<dialog>`/queued-event code: verify in DEV,
   not just built artifacts.
 
-#### Stage 2 — Platform integration
+#### Stage 2 — Platform integration ✅ done 2026-12-05 (D6 `97764d5`, D7 `d226a3f`, D8 `c7ef726`)
+
+**Closed out.** D6–D8 shipped serially via `opencode run --auto -m
+radiance/qwen4-35b-a3b` (no thinking). The plan's "D6, D7 and D8 are
+independent" held for behaviour but NOT for files — all three touch
+`styles.css`/`App.tsx`/`main.ts` — so the serial order was mandatory.
+D9 stays parked pending D8's real-desktop hand checks (Windows 11 mica +
+macOS vibrancy should ride that same session). The lane specs moved to the
+[Shipped index](#shipped-index); **the manual QA gate from D8 is open** —
+checklist in `.opencode/tmp/electron-d8.md`; retiring `electron/ipc/window.ts`
+and the custom cluster waits for it.
 
 **Execution plan (approved run, 2026-12-05).** Lanes run through `opencode run
 --auto -m radiance/qwen4-35b-a3b` (no `--thinking`), strictly serially: the
@@ -165,72 +177,7 @@ Pre-flight: commit the uncommitted D19 + PLAN consolidation (it changes
   gate is explicit and NOT waived by the automated suite.
 - **D9.** Parked (see above).
 
-##### D6 · Keyboard shortcuts and platform-aware copy — S (frontend) — ✅ done 2026-12-05 (opencode/qwen4-35b-a3b)
-- Measured after: pure arbiter `src/utils/hotkeys.ts` (chords strict — wrong
-  platform modifier, Alt or Shift makes a different chord; Delete only on a
-  batch row; zoom keys only with a preview showing and no modifiers but
-  Shift), `src/utils/platformGlyphs.ts`, one window-level listener in App,
-  `forwardRef` handles for the picker (ImageUploader) and zoom (ImagePreview),
-  Convert title names its shortcut. 351 tests (+34), lint warnings dropped to
-  1 (the ImagePreview one was eliminated by the zoom refactor — ConfigPanel:257
-  remains), e2e smoke green.
-- Add shortcuts: Ctrl/⌘+Enter converts, Ctrl/⌘+, opens Settings, Ctrl/⌘+O adds
-  files, Delete removes the selected file, left and right change page, +, −
-  and 0 zoom. Today the only key handlers are Escape in the two dialogs and
-  paste (`src/components/ImageUploader.tsx:222`).
-- Show the glyph for the platform. The dropzone copy hard-codes "Ctrl+V"
-  (`:274`); use `electronAPI.platform` to show ⌘ on macOS.
-
-##### D7 · Follow the system appearance — M–L (frontend + infra) — ✅ done 2026-12-05 (opencode/qwen4-35b-a3b)
-- Measured after: every colour token is a `light-dark(Latte, Mocha)` pair,
-  dark slot byte-identical; `color-scheme: light dark` + `[data-theme]`
-  override; chevron became a `currentColor` mask on a new `.select-wrap` host
-  (accepted scope extension into `ProviderFields.tsx` — selects can't carry
-  `::after`). Pure `resolveScheme`/`backgroundForScheme`/`appearanceToPatch` in
-  `theme.ts`, drift pin extended to both schemes; `appearance` whitelisted in
-  the config file branch, 'system' saved as ABSENT (tests pinned). App effect
-  applies `data-theme` + pushes theme to main (backgroundColor re-set on
-  `set-theme` and `nativeTheme` flips). Headless computed-style probe of the
-  built CSS: ALL MATCH both schemes, incl. nested
-  `color-mix(light-dark(…))` composites; contrast matrix in
-  `.opencode/tmp/frontend-d7.md` (tightest live cell 4.54:1 — `--accent`
-  deviates ×0.80 from canonical Latte blue, documented at the token). 356
-  tests (+5), lint floor still 1 warning, e2e green.
-- Give every colour token a light value with `light-dark()` and set
-  `color-scheme: light dark`. Catppuccin Latte is the matching palette; no
-  Latte values exist in the repo yet.
-- Re-check every `color-mix()`, `--scrim`, `--shadow-color` and the dropzone
-  tints. Replace the select chevron's hard-coded `%23888` (`src/styles.css:320`)
-  with a `currentColor` mask.
-- Add an Appearance setting (System, Light, Dark) as one new `AppConfig` field
-  through the config-extension skill: `src/types.ts`, the `config.ts`
-  whitelist, and the ConfigPanel passthrough. Apply it in the renderer with a
-  `data-theme` attribute on `<html>`; no IPC is needed. D4's window background
-  should follow it, which needs one small IPC call.
-- Decided (point 2): follow the system by default.
-- Acceptance: D0 sets in both appearances; every text pair at least 4.5:1 in
-  both; native widgets follow the theme.
-
-##### D8 · OS-drawn caption buttons on Windows and Linux — M (electron + frontend) — spike first
-- Replace `frame: false` and the custom controls with `titleBarStyle: 'hidden'`
-  plus `titleBarOverlay: { color, symbolColor, height }`
-  (`electron/main.ts:249`, `src/App.tsx:1292-1308`).
-- In the renderer, `navigator.windowControlsOverlay.visible` decides whether
-  the custom buttons are still drawn, as the fallback for desktops without the
-  overlay. Lay out the drag region with `env(titlebar-area-*)`. TypeScript's
-  DOM library has no types for `windowControlsOverlay`; add a declaration.
-- Known caveat: the overlay colours do not follow `nativeTheme` on Windows
-  (electron/electron#45958). Set them explicitly and again on its `updated`
-  event.
-- Only after hand checks on a real Windows and a real Linux desktop: retire the
-  minimize, maximize and close IPC (`electron/ipc/window.ts`) and the
-  maximized tracking.
-- Decided (point 3): adopt the OS-drawn overlay, custom buttons stay the fallback.
-
-##### D9 · Optional materials — S (electron)
-- After D7 and D8, try `backgroundMaterial: 'mica'` on Windows 11 and
-  `vibrancy` on macOS. Both need transparent base layers in the CSS. Skip
-  either if it costs legibility.
+*(D6, D7 and D8 lane specs moved to the Shipped index.)*
 
 #### Stage 3 — Layout and flow
 
@@ -383,6 +330,92 @@ open questions; the `Decision point N` markers in the lanes resolve here.
 ## Shipped index
 
 Lane IDs are listed in plan order. "Where" is the commit that landed the lane.
+
+### Wave D Stage 2 — 2026-12-05 (platform integration)
+
+| ID | What shipped | Where |
+|---|---|---|
+| D6 | Global keyboard shortcuts (pure arbiter `src/utils/hotkeys.ts`, strict chords, dialog/editable suppression, Delete-on-row, +/−/0 zoom) + ⌘/Ctrl glyphs via `platformGlyphs.ts` | `97764d5` |
+| D7 | Light scheme: all tokens `light-dark(Latte, Mocha)` (dark slot byte-identical), `appearance` config field, pure resolver in `theme.ts`, themed window background following every theme signal | `d226a3f` |
+| D8 | `titleBarStyle:'hidden'` + `titleBarOverlay` on Windows/Linux (colours re-applied per theme signal, headless-ozone SIGSEGV gated off), custom cluster now `windowControlsOverlay.visible`-gated fallback, `env(titlebar-area-*)` drag region | `c7ef726` |
+
+Gate at landing: tsc clean · 359 tests · 0 lint errors / **1** warning (the D6
+zoom refactor eliminated one of the two documented `set-state-in-effect`
+sites; the floor is now one — update eslint config comments when convenient) ·
+vite + CLI builds · e2e smoke green after every lane · D7 also verified by a
+headless computed-style probe of the built CSS in both schemes (ALL MATCH) and
+a full contrast matrix (tightest live cell 4.54:1). **Open manual-QA gate:**
+D8's real-Windows/real-Linux checklist (`.opencode/tmp/electron-d8.md`) — until
+it passes, the custom cluster, the `window-*` IPC and maximized tracking stay.
+
+#### Original lane specs (moved from Open work)
+
+##### D6 · Keyboard shortcuts and platform-aware copy — S (frontend) — ✅ done 2026-12-05 (opencode/qwen4-35b-a3b)
+- Measured after: pure arbiter `src/utils/hotkeys.ts` (chords strict — wrong
+  platform modifier, Alt or Shift makes a different chord; Delete only on a
+  batch row; zoom keys only with a preview showing and no modifiers but
+  Shift), `src/utils/platformGlyphs.ts`, one window-level listener in App,
+  `forwardRef` handles for the picker (ImageUploader) and zoom (ImagePreview),
+  Convert title names its shortcut. 351 tests (+34), lint warnings dropped to
+  1 (the ImagePreview one was eliminated by the zoom refactor — ConfigPanel:257
+  remains), e2e smoke green.
+- Add shortcuts: Ctrl/⌘+Enter converts, Ctrl/⌘+, opens Settings, Ctrl/⌘+O adds
+  files, Delete removes the selected file, left and right change page, +, −
+  and 0 zoom. Today the only key handlers are Escape in the two dialogs and
+  paste (`src/components/ImageUploader.tsx:222`).
+- Show the glyph for the platform. The dropzone copy hard-codes "Ctrl+V"
+  (`:274`); use `electronAPI.platform` to show ⌘ on macOS.
+
+##### D7 · Follow the system appearance — M–L (frontend + infra) — ✅ done 2026-12-05 (opencode/qwen4-35b-a3b)
+- Measured after: every colour token is a `light-dark(Latte, Mocha)` pair,
+  dark slot byte-identical; `color-scheme: light dark` + `[data-theme]`
+  override; chevron became a `currentColor` mask on a new `.select-wrap` host
+  (accepted scope extension into `ProviderFields.tsx` — selects can't carry
+  `::after`). Pure `resolveScheme`/`backgroundForScheme`/`appearanceToPatch` in
+  `theme.ts`, drift pin extended to both schemes; `appearance` whitelisted in
+  the config file branch, 'system' saved as ABSENT (tests pinned). App effect
+  applies `data-theme` + pushes theme to main (backgroundColor re-set on
+  `set-theme` and `nativeTheme` flips). Headless computed-style probe of the
+  built CSS: ALL MATCH both schemes, incl. nested
+  `color-mix(light-dark(…))` composites; contrast matrix in
+  `.opencode/tmp/frontend-d7.md` (tightest live cell 4.54:1 — `--accent`
+  deviates ×0.80 from canonical Latte blue, documented at the token). 356
+  tests (+5), lint floor still 1 warning, e2e green.
+- Give every colour token a light value with `light-dark()` and set
+  `color-scheme: light dark`. Catppuccin Latte is the matching palette; no
+  Latte values exist in the repo yet.
+- Re-check every `color-mix()`, `--scrim`, `--shadow-color` and the dropzone
+  tints. Replace the select chevron's hard-coded `%23888` (`src/styles.css:320`)
+  with a `currentColor` mask.
+- Add an Appearance setting (System, Light, Dark) as one new `AppConfig` field
+  through the config-extension skill: `src/types.ts`, the `config.ts`
+  whitelist, and the ConfigPanel passthrough. Apply it in the renderer with a
+  `data-theme` attribute on `<html>`; no IPC is needed. D4's window background
+  should follow it, which needs one small IPC call.
+- Decided (point 2): follow the system by default.
+- Acceptance: D0 sets in both appearances; every text pair at least 4.5:1 in
+  both; native widgets follow the theme.
+
+##### D8 · OS-drawn caption buttons on Windows and Linux — M (electron + frontend) — spike first
+- Replace `frame: false` and the custom controls with `titleBarStyle: 'hidden'`
+  plus `titleBarOverlay: { color, symbolColor, height }`
+  (`electron/main.ts:249`, `src/App.tsx:1292-1308`).
+- In the renderer, `navigator.windowControlsOverlay.visible` decides whether
+  the custom buttons are still drawn, as the fallback for desktops without the
+  overlay. Lay out the drag region with `env(titlebar-area-*)`. TypeScript's
+  DOM library has no types for `windowControlsOverlay`; add a declaration.
+- Known caveat: the overlay colours do not follow `nativeTheme` on Windows
+  (electron/electron#45958). Set them explicitly and again on its `updated`
+  event.
+- Only after hand checks on a real Windows and a real Linux desktop: retire the
+  minimize, maximize and close IPC (`electron/ipc/window.ts`) and the
+  maximized tracking.
+- Decided (point 3): adopt the OS-drawn overlay, custom buttons stay the fallback.
+
+##### D9 · Optional materials — S (electron)
+- After D7 and D8, try `backgroundMaterial: 'mica'` on Windows 11 and
+  `vibrancy` on macOS. Both need transparent base layers in the CSS. Skip
+  either if it costs legibility.
 
 ### Wave D Stage 1 — 2026-12-05 (accessibility and foundations)
 
