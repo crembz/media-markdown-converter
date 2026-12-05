@@ -71,6 +71,7 @@ import {
   seedVisionFromConfig,
 } from '../services/providerRecall';
 import { useProviderRecall } from '../hooks/useProviderRecall';
+import { appearanceToPatch, type Appearance } from '../utils/theme';
 import ProviderFields, { type ProviderFieldErrorKey } from './ProviderFields';
 import Modal from './Modal';
 
@@ -165,6 +166,9 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
   const [customInstructions, setCustomInstructions] = useState('');
   const [audioCustomInstructions, setAudioCustomInstructions] = useState('');
   const [outputMode, setOutputMode] = useState<'fixed' | 'source'>('fixed');
+  // D7 UI-scheme choice. 'system' is the absent default and is OMITTED on
+  // save (appearanceToPatch) — it never sits in config.json.
+  const [appearance, setAppearance] = useState<Appearance>('system');
   const [watchFolder, setWatchFolder] = useState('');
   const [frontmatterEnabled, setFrontmatterEnabled] = useState(false);
   const [frontmatterSource, setFrontmatterSource] = useState(false);
@@ -266,6 +270,7 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
     setCustomInstructions(config?.customInstructions ?? '');
     setAudioCustomInstructions(config?.audioCustomInstructions ?? '');
     setOutputMode(config?.outputMode === 'source' ? 'source' : 'fixed');
+    setAppearance(config?.appearance ?? 'system');
     setWatchFolder(config?.watchFolder ?? '');
     setFrontmatterEnabled(config?.frontmatter?.enabled ?? false);
     setFrontmatterSource(config?.frontmatter?.source ?? false);
@@ -438,6 +443,9 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
       // 'fixed' is what absence already means (types.ts), so only 'source'
       // needs to reach disk.
       outputMode: outputMode === 'source' ? 'source' : undefined,
+      // D7: 'system' is what absence already means, so only an explicit
+      // choice reaches disk (appearanceToPatch, unit-pinned in theme.test).
+      ...appearanceToPatch(appearance),
       // Whole key omitted while disabled (absent = no frontmatter at all).
       frontmatter: frontmatterEnabled
         ? {
@@ -862,21 +870,47 @@ export default function ConfigPanel({ config, onSave, onClose }: ConfigPanelProp
 
           <div className="form-group">
             <label htmlFor="outputMode">Output Mode</label>
-            <select
-              id="outputMode"
-              value={outputMode}
-              onChange={(e) => {
-                setOutputMode(e.target.value === 'source' ? 'source' : 'fixed');
-                setDirty(true);
-              }}
-            >
-              <option value="fixed">Fixed output folder</option>
-              <option value="source">Next to each source file</option>
-            </select>
+            <span className="select-wrap">
+              <select
+                id="outputMode"
+                value={outputMode}
+                onChange={(e) => {
+                  setOutputMode(e.target.value === 'source' ? 'source' : 'fixed');
+                  setDirty(true);
+                }}
+              >
+                <option value="fixed">Fixed output folder</option>
+                <option value="source">Next to each source file</option>
+              </select>
+            </span>
             <span className="form-hint">
               {outputMode === 'source'
                 ? 'Each .md is saved next to its source file. A set Output Folder above always wins; a source with no location on disk (a pasted image, say) needs a fixed output folder.'
                 : 'Every .md goes to the Output Folder above.'}
+            </span>
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="appearance">Appearance</label>
+            <span className="select-wrap">
+              <select
+                id="appearance"
+                value={appearance}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setAppearance(next === 'light' || next === 'dark' ? next : 'system');
+                  setDirty(true);
+                }}
+              >
+                <option value="system">System</option>
+                <option value="light">Light</option>
+                <option value="dark">Dark</option>
+              </select>
+            </span>
+            <span className="form-hint">
+              {appearance === 'system'
+                ? 'Follows your operating system’s light/dark setting.'
+                : 'The chosen scheme applies when you save these settings.'}
             </span>
           </div>
 

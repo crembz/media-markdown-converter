@@ -43,6 +43,7 @@ describe('loadConfig — file branch passthrough of the Settings-only fields', (
       outputMode: 'source',
       frontmatter: { enabled: true, source: true, model: false, date: true },
       watchFolder: '/scans/incoming',
+      appearance: 'light',
     });
 
     const config = await loadConfig();
@@ -54,6 +55,9 @@ describe('loadConfig — file branch passthrough of the Settings-only fields', (
     // Lane G regression: watchFolder was missing from the whitelist for a
     // whole wave — Settings saved it, IPC kept it, loadConfig dropped it.
     expect(config?.watchFolder).toBe('/scans/incoming');
+    // D7: appearance rides the same whitelist — dropped here it would reset
+    // to 'system' on every load and the Settings select would lie.
+    expect(config?.appearance).toBe('light');
   });
 
   it('leaves all four undefined when an older config.json has none (zero migration)', async () => {
@@ -69,6 +73,9 @@ describe('loadConfig — file branch passthrough of the Settings-only fields', (
     expect(config?.outputMode).toBeUndefined();
     expect(config?.frontmatter).toBeUndefined();
     expect(config?.watchFolder).toBeUndefined();
+    // D7: absent stays absent — it must NOT normalise to 'system' here, or
+    // the first Save would persist a value the form never showed as chosen.
+    expect(config?.appearance).toBeUndefined();
   });
 
   it('hands a partial frontmatter object back untouched — no field defaults injected', async () => {
@@ -114,6 +121,7 @@ describe('loadConfig — env branch omits the Settings-only fields', () => {
       outputMode: 'source',
       frontmatter: { enabled: true },
       watchFolder: '/ignored',
+      appearance: 'dark',
     });
 
     const config = await loadConfig();
@@ -126,6 +134,7 @@ describe('loadConfig — env branch omits the Settings-only fields', () => {
     expect(Object.keys(config ?? {})).not.toContain('outputMode');
     expect(Object.keys(config ?? {})).not.toContain('frontmatter');
     expect(Object.keys(config ?? {})).not.toContain('watchFolder');
+    expect(Object.keys(config ?? {})).not.toContain('appearance');
   });
 });
 
@@ -141,6 +150,7 @@ describe('loadConfig — no usable config', () => {
     expect(config?.outputMode).toBeUndefined();
     expect(config?.frontmatter).toBeUndefined();
     expect(config?.watchFolder).toBeUndefined();
+    expect(config?.appearance).toBeUndefined();
   });
 
   it('returns null (not defaults) when there is no electronAPI at all', async () => {

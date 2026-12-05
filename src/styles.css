@@ -6,11 +6,21 @@
   padding: 0;
 }
 
-/* Catppuccin Mocha palette (see the dark-theme skill) — the single home of
+/* Catppuccin palette (see the dark-theme skill) — the single home of
    colour literals in this file. Every rule below references these tokens or
    color-mix() tints/shades of them; the legacy purple/grey blocks further
    down have now been migrated too (PLAN.md C4). Alpha and shadow cases use
    color-mix() over tokens as the one mechanism (Electron 45/Chromium).
+
+   Since PLAN.md D7 every colour token is a light-dark(Latte, Mocha) pair:
+   the FIRST value is the light scheme (Catppuccin Latte, tuned where the
+   canonical Latte steps miss the 4.5:1 text floor — each deviation is
+   commented at its token), the SECOND is the dark scheme and stays
+   byte-identical to the pre-D7 Mocha palette. light-dark() resolves against
+   the color-scheme property: `light dark` below follows the OS until the
+   renderer sets data-theme (App.tsx, from config.appearance), and the
+   [data-theme] overrides right after :root make an explicit Settings choice
+   authoritative over the system.
 
    Design tokens v2 (PLAN.md D5) add the non-colour scales below the palette:
    a five-step type ramp, three radii + full, three motion durations + one
@@ -19,44 +29,85 @@
    sizes (13.6px → 14px), it does not reflow the layout. */
 :root {
   /* Native widgets (checkboxes, <select> popups, the audio player, form
-     validation bubbles, scrollbars) paint dark to match instead of the light
-     system default (PLAN.md D1). */
-  color-scheme: dark;
+     validation bubbles, scrollbars) paint to match the resolved scheme
+     instead of the system default (PLAN.md D1, dual-schemed by D7). */
+  color-scheme: light dark;
   /* Surfaces */
-  --bg: #1e1e2e; /* base — app background */
-  --chrome: #181825; /* mantle — top bar, status bar, modal base */
-  --bg-sunken: #181825; /* mantle — recessed panels/rows; intentionally the
-                           same value as --chrome today, distinct role */
-  --surface: #313244; /* surface0 — inputs, cards, secondary buttons */
+  --bg: light-dark(#eff1f5, #1e1e2e); /* base — app background */
+  --chrome: light-dark(#e6e9ef, #181825); /* mantle — top bar, status bar, modal base */
+  --bg-sunken: light-dark(#e6e9ef, #181825); /* mantle — recessed panels/rows; intentionally the
+                            same value as --chrome today, distinct role */
+  --surface: light-dark(#ccd0da, #313244); /* surface0 — inputs, cards, secondary buttons */
   /* Lines */
-  --border: #45475a; /* surface1 */
-  --overlay0: #585b70; /* scrollbar-thumb hover, per the dark-theme skill */
+  --border: light-dark(#bcc0cc, #45475a); /* surface1 */
+  --overlay0: light-dark(#8c8fa1, #585b70); /* scrollbar-thumb hover, per the dark-theme skill.
+                            Light side is Latte overlay1, not overlay0: #9ca0b0 sits at only
+                            1.9:1 on base, overlay1 keeps parity with dark's 2.5:1. */
   /* Text */
-  --text: #cdd6f4;
-  --text-muted: #a6adc8;
-  --text-faint: #9399b2; /* overlay2 — tertiary readouts (token usage). Was
-                             overlay1 #6c7086 at 3.4:1 on --bg; overlay2 is
-                             5.8:1 on --bg and 6.2:1 on --chrome. It is NOT
-                             valid as text on --surface (only 4.5:1), so
-                             input/textarea text stays --text. */
-  --on-accent: #1e1e2e; /* text drawn on filled --accent / --error surfaces */
+  --text: light-dark(#4c4f69, #cdd6f4);
+  --text-muted: light-dark(#5c5f77, #a6adc8);
+  --text-faint: light-dark(#5c5f77, #9399b2); /* overlay2 — tertiary readouts (token usage). Dark:
+                             overlay2 is 5.8:1 on --bg and 6.2:1 on --chrome, NOT valid as text
+                             on --surface (only 4.5:1), so input/textarea text stays --text.
+                             Light: Latte overlay2 #7c7f93 is just 3.25:1 on base — the subtext
+                             value carries the role in both schemes instead. */
+  --on-accent: light-dark(#ffffff, #1e1e2e); /* text drawn on filled --accent / --error surfaces.
+                             Light: Latte base #eff1f5 on blue is 4.34:1; white clears every
+                             light fill (accent 6.90, accent-hover 4.68, error 5.70,
+                             error-hover 7.11). */
   /* Signals */
-  --accent: #89b4fa;
-  --accent-hover: #74c7ec; /* sapphire — no canonical darker blue exists in
-                              Mocha; sapphire is the canonical neighbour used
-                              as the accent hover shade */
+  --accent: light-dark(#1852c4, #89b4fa);
+  /* Light: Latte blue #1e66f5 darkened ×0.80. The pinned blue fails as TEXT
+     (4.34:1 on base, 4.04:1 on mantle — the zoom readout, running badge,
+     live-output filename and retry button are accent text), and the binding
+     pair is accent text on its OWN hover tint (.btn-retry:hover paints a
+     15% accent wash): ×0.92 leaves that at 3.77:1, ×0.86 at 4.13:1, ×0.80
+     clears everything (tint 4.54, tint-10%-on-base 5.26, solid text 6.10/
+     5.67). Still unmistakably blue; the smallest step that passes. */
+  --accent-hover: light-dark(#1a7f91, #74c7ec); /* sapphire — no canonical darker blue exists in
+                             Mocha; sapphire is the canonical neighbour used as the accent hover
+                             shade. Light: sapphire #209fb5 darkened ×0.80 — this token is a
+                             FILL under --on-accent text (never used as text), and white needs
+                             ≥4.5:1 on it (raw sapphire gives 3.14; ×0.80 gives 4.68). */
   /* One focus outline for every interactive element (see the :focus-visible
-     rule). The accent is 5.97:1 against the lightest surface (--surface),
-     comfortably over the 3:1 non-text contrast minimum. */
+     rule). The accent clears the 3:1 non-text contrast minimum against every
+     surface in both schemes (light 6.10:1 on base, dark 5.97:1 on surface). */
   --focus-ring: var(--accent);
-  --error: #f38ba8;
+  --error: light-dark(#cc0e36, #f38ba8);
+  /* Light: Latte red #d20f39 lands at 4.46:1 on mantle — the smallest step
+     down that clears every text background (bg 5.04, mantle 4.69). */
   --error-hover: color-mix(in srgb, var(--error) 85%, #11111b); /* crust mix —
-                              palette has no canonical darker red */
-  --success: #a6e3a1;
-  --warning: #f9e2af;
-  /* Alpha composites */
-  --scrim: color-mix(in srgb, #000 70%, transparent); /* dialog overlays */
-  --shadow-color: color-mix(in srgb, #000 50%, transparent); /* modal shadows */
+                             palette has no canonical darker red. --error is a
+                             light-dark() pair, so this composites per scheme:
+                             dark #d17993 (byte-identical to pre-D7), light
+                             #b00e32 (7.11:1 under white --on-accent). */
+  --success: light-dark(#2f7420, #a6e3a1);
+  /* Light: Latte green #40a02b is 2.75:1 on mantle; this is the closest
+     step that clears bg (5.10) and mantle (4.74). */
+  --warning: light-dark(#80540a, #f9e2af);
+  /* Light: Latte yellow #df8e1d is 2.15:1 on mantle; darkened until the
+     conflict chip (warning text on a warning-10% tint over mantle — the
+     tightest pairing) clears the floor: 4.72:1 there, 5.41 on mantle. */
+  /* Scheme-STABLE composites — deliberately NOT light-dark() pairs */
+  --scrim: color-mix(in srgb, #000 70%, transparent); /* dialog overlays. A
+                             light scrim would wash the page OUT behind the
+                             dialog; dimming is the scrim's job in both
+                             schemes (same reasoning as light-mode shadows). */
+  --shadow-color: color-mix(in srgb, #000 50%, transparent); /* modal shadows.
+                             Black elevation shadows are the light-scheme
+                             convention (Material/HIG); a white shadow reads
+                             as a glow, not depth. */
+  /* Scheme-aware composites */
+  --placeholder: color-mix(in srgb, light-dark(#3d4056, #a6adc8) 85%, transparent);
+  /* Placeholder text (input/textarea/preview-empty). Dark is the pre-D7
+     85%-muted composite, byte-identical. Light cannot use 85% of --text-muted
+     (3.6:1 on --surface — and no alpha wash of the muted value can clear the
+     floor on a light surface); #3d4056 darkened for the wash lands at
+     4.69:1 on surface, 5.67:1 on mantle. */
+  --muted-on-surface: light-dark(var(--text), var(--text-muted));
+  /* Muted-coloured text that sits ON --surface (.toggle-visibility). Light
+     --text-muted is only 4.05:1 on surface0, so the light side borrows
+     --text; dark keeps --text-muted (5.65:1). */
 
   /* ── Type ramp (PLAN.md D5) ───────────────────────────────────────────
      Five steps, nothing below 12px (the old 11.2px micro-text is the only
@@ -118,6 +169,20 @@
   --z-content: 1; /* intra-component stacking (dropzone content over its glow) */
   --z-status: 100; /* fixed status bar */
   --z-dialog: 1000; /* non-dialog overlays (nothing uses it today) */
+}
+
+/* D7: App.tsx sets data-theme on <html> to the RESOLVED scheme ('light' |
+   'dark') — config.appearance with matchMedia feeding 'system'. The
+   attribute forces color-scheme (and with it every light-dark() token) even
+   when the OS disagrees. Before the first script runs the attribute is
+   absent, the bare `light dark` above follows the system — which is exactly
+   what 'system' resolves to, and what main painted the window with. */
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
 }
 
 
@@ -428,8 +493,9 @@ body {
 }
 
 .form-group :is(input, textarea)::placeholder {
-  /* 85% (was 55%, 2.8:1) — worst case 4.55:1 on --surface, ≥5.7:1 elsewhere */
-  color: color-mix(in srgb, var(--text-muted) 85%, transparent);
+  /* 85% (was 55%, 2.8:1) via the --placeholder token — ≥4.5:1 on --surface
+     in BOTH schemes (dark composite byte-identical to the pre-D7 rule). */
+  color: var(--placeholder);
 }
 
 .form-group :is(input, select, textarea):disabled {
@@ -437,13 +503,40 @@ body {
   cursor: not-allowed;
 }
 
-/* Known palette exception: %23888 inside a data-URI SVG — CSS custom
-   properties cannot interpolate inside url(). */
+/* The select chevron (D7): a mask-image over background-color, NOT a
+   data-URI background on the <select> itself. A mask takes its colour from
+   background-color — a token here — so the glyph follows the scheme with no
+   per-scheme SVG; the old `%23888` stroke was this file's last hardcoded
+   colour literal. The stroke colour inside the mask URI is irrelevant (only
+   its ALPHA masks); <select> is a replaced element and cannot carry
+   ::after, hence the wrapper span (ConfigPanel/ProviderFields). */
+.form-group .select-wrap {
+  position: relative;
+  display: block;
+}
+
+.form-group .select-wrap::after {
+  content: '';
+  position: absolute;
+  right: 0.75rem;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 0.75rem;
+  height: 0.75rem;
+  background-color: var(--text-muted);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E") center / 0.75rem 0.75rem no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E") center / 0.75rem 0.75rem no-repeat;
+  pointer-events: none;
+}
+
+/* The select's own disabled fade (opacity on the element) does not reach
+   the wrapper's chevron — mirror it so a disabled select dims as one unit. */
+.form-group .select-wrap:has(select:disabled)::after {
+  opacity: 0.5;
+}
+
 .form-group select {
   appearance: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 0.75rem center;
   padding-right: 2.5rem;
   cursor: pointer;
 }
@@ -1010,8 +1103,9 @@ body {
 }
 
 .live-output-panel__output::placeholder {
-  /* 85% (was 55%, 2.8:1) — worst case 4.55:1 on --surface, ≥5.7:1 elsewhere */
-  color: color-mix(in srgb, var(--text-muted) 85%, transparent);
+  /* 85% (was 55%, 2.8:1) via the --placeholder token — ≥4.5:1 on --surface
+     in BOTH schemes (dark composite byte-identical to the pre-D7 rule). */
+  color: var(--placeholder);
 }
 
 .live-output-panel__output:read-only {
@@ -1139,7 +1233,7 @@ body {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  color: var(--text-muted);
+  color: var(--muted-on-surface);
   padding: 0 var(--space-3);
   font-size: var(--text-sm);
   white-space: nowrap;
@@ -1156,7 +1250,9 @@ body {
   align-items: center;
 }
 
-.model-row select {
+/* The model select's flex sizing lives on the chevron wrapper (D7) — the
+   <select> fills it (the global .form-group width: 100% rule). */
+.model-row .select-wrap {
   flex: 1;
   min-width: 0;
   max-width: 12.5rem;

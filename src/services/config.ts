@@ -87,6 +87,9 @@ export async function loadConfig(): Promise<AppConfig | null> {
         // the field evaporated on every load and the watch trigger could
         // never see it. Same absent-stays-undefined rule as the block above.
         watchFolder: fileConfig.watchFolder,
+        // D7 appearance choice — Settings-only, no VITE_* var, so it rides
+        // the same absent-stays-undefined passthrough (absent = 'system').
+        appearance: fileConfig.appearance,
         // Audio env vars are merged into the file branch (see the caveat
         // above). Unlike apiKey above, the audio env var wins over the file —
         // env is the documented override, and there is no stored encryption

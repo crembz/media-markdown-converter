@@ -181,7 +181,21 @@ Pre-flight: commit the uncommitted D19 + PLAN consolidation (it changes
 - Show the glyph for the platform. The dropzone copy hard-codes "Ctrl+V"
   (`:274`); use `electronAPI.platform` to show ⌘ on macOS.
 
-##### D7 · Follow the system appearance — M–L (frontend + infra)
+##### D7 · Follow the system appearance — M–L (frontend + infra) — ✅ done 2026-12-05 (opencode/qwen4-35b-a3b)
+- Measured after: every colour token is a `light-dark(Latte, Mocha)` pair,
+  dark slot byte-identical; `color-scheme: light dark` + `[data-theme]`
+  override; chevron became a `currentColor` mask on a new `.select-wrap` host
+  (accepted scope extension into `ProviderFields.tsx` — selects can't carry
+  `::after`). Pure `resolveScheme`/`backgroundForScheme`/`appearanceToPatch` in
+  `theme.ts`, drift pin extended to both schemes; `appearance` whitelisted in
+  the config file branch, 'system' saved as ABSENT (tests pinned). App effect
+  applies `data-theme` + pushes theme to main (backgroundColor re-set on
+  `set-theme` and `nativeTheme` flips). Headless computed-style probe of the
+  built CSS: ALL MATCH both schemes, incl. nested
+  `color-mix(light-dark(…))` composites; contrast matrix in
+  `.opencode/tmp/frontend-d7.md` (tightest live cell 4.54:1 — `--accent`
+  deviates ×0.80 from canonical Latte blue, documented at the token). 356
+  tests (+5), lint floor still 1 warning, e2e green.
 - Give every colour token a light value with `light-dark()` and set
   `color-scheme: light dark`. Catppuccin Latte is the matching palette; no
   Latte values exist in the repo yet.

@@ -60,7 +60,11 @@
 }
 
 .live-output-panel__preview-empty {
-  color: color-mix(in srgb, var(--text-muted) 55%, transparent);
+  /* The same string the raw textarea shows as its placeholder (verbatim
+     parity by design) — so it wears the same --placeholder token, which
+     clears 4.5:1 on the panel surface in both schemes. The pre-D7 55%
+     muted mix was 3.3:1 even in dark. */
+  color: var(--placeholder);
 }
 
 /* Block spacing (the global reset zeroes every margin/padding). */

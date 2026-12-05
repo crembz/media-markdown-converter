@@ -18,6 +18,7 @@ import {
 } from './utils/outcomes';
 import { runPool } from './utils/pool';
 import { resolveHotkey } from './utils/hotkeys';
+import { resolveScheme } from './utils/theme';
 import { isDarwin } from './utils/platformGlyphs';
 import type { BatchFile, ConversionHistoryEntry, MediaFileType } from './types';
 import ImageUploader, { type ImageUploaderHandle } from './components/ImageUploader';
@@ -259,6 +260,28 @@ export default function App() {
   useEffect(() => {
     loadConfig().then(setConfig);
   }, []);
+
+  // D7 theme application: resolve config.appearance against the system
+  // signal (resolveScheme, src/utils/theme.ts — the same pure resolver main
+  // uses for the window backgroundColor) and paint via data-theme on <html>,
+  // which styles.css turns into the light-dark() token choice; the choice is
+  // also pushed to main so native widgets follow. DOM writes and IPC only —
+  // no setState here, so this adds nothing to the set-state-in-effect floor.
+  // The matchMedia listener keeps 'system' live across OS theme switches; an
+  // explicit choice simply resolves to the same scheme on every event.
+  const appearance = config?.appearance;
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const apply = () => {
+      document.documentElement.dataset.theme = resolveScheme(appearance, mq.matches);
+      if (typeof window.electronAPI !== 'undefined') {
+        window.electronAPI.setTheme(appearance ?? 'system');
+      }
+    };
+    apply();
+    mq.addEventListener('change', apply);
+    return () => mq.removeEventListener('change', apply);
+  }, [appearance]);
 
   useEffect(() => {
     if (typeof window.electronAPI === 'undefined') return;

@@ -126,30 +126,34 @@ export default function ProviderFields(props: ProviderFieldsProps) {
     <>
       <div className="form-group">
         <label htmlFor={id('provider')}>Provider</label>
-        <select
-          id={id('provider')}
-          value={provider}
-          onChange={onProviderChange}
-          aria-invalid={!!errors.provider}
-          aria-describedby={errors.provider ? errorId('provider') : undefined}
-        >
-          {sameOption && (
-            <option value={sameOption.value}>{sameOption.label}</option>
-          )}
-          {/* A config saved with a provider this list doesn't offer still
-              needs an option of its own — without one the select renders
-              blank and misrepresents what the app will actually use. It
-              stays selectable so switching away isn't a one-way door, but it
-              isn't in the list for anyone else. */}
-          {provider !== sameOption?.value && !providerOptions.includes(provider as LLMProvider) && (
-            <option value={provider}>{provider} (current)</option>
-          )}
-          {providerOptions.map((opt) => (
-            <option key={opt} value={opt}>
-              {opt}
-            </option>
-          ))}
-        </select>
+        {/* .select-wrap carries the scheme-aware chevron (a mask-image on a
+            pseudo-element — <select> cannot host one itself), styles.css. */}
+        <span className="select-wrap">
+          <select
+            id={id('provider')}
+            value={provider}
+            onChange={onProviderChange}
+            aria-invalid={!!errors.provider}
+            aria-describedby={errors.provider ? errorId('provider') : undefined}
+          >
+            {sameOption && (
+              <option value={sameOption.value}>{sameOption.label}</option>
+            )}
+            {/* A config saved with a provider this list doesn't offer still
+                needs an option of its own — without one the select renders
+                blank and misrepresents what the app will actually use. It
+                stays selectable so switching away isn't a one-way door, but it
+                isn't in the list for anyone else. */}
+            {provider !== sameOption?.value && !providerOptions.includes(provider as LLMProvider) && (
+              <option value={provider}>{provider} (current)</option>
+            )}
+            {providerOptions.map((opt) => (
+              <option key={opt} value={opt}>
+                {opt}
+              </option>
+            ))}
+          </select>
+        </span>
         {errors.provider && <span className="error" id={errorId('provider')}>{errors.provider}</span>}
       </div>
 
@@ -199,35 +203,37 @@ export default function ProviderFields(props: ProviderFieldsProps) {
             <label htmlFor={id('model')}>{modelLabel}</label>
             <div className="model-row">
               {modelList.length > 0 && !manual ? (
-                <select
-                  id={id('model')}
-                  value={values.model || ''}
-                  onChange={(e) => {
-                    if (e.target.value === '__other__') {
-                      onManualToggle(true);
-                    } else {
-                      onModelSelect(e.target.value);
-                    }
-                  }}
-                  aria-invalid={!!errors.model}
-                  aria-describedby={modelDescribedBy}
-                >
-                  <option value="" disabled>
-                    Select a model
-                  </option>
-                  {/* A configured model that isn't in the fetched list still
-                      needs an option of its own, or the select renders blank
-                      and React warns about a value with no matching option. */}
-                  {values.model && !modelList.includes(values.model) && (
-                    <option value={values.model}>{values.model} (current)</option>
-                  )}
-                  {modelList.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
+                <span className="select-wrap">
+                  <select
+                    id={id('model')}
+                    value={values.model || ''}
+                    onChange={(e) => {
+                      if (e.target.value === '__other__') {
+                        onManualToggle(true);
+                      } else {
+                        onModelSelect(e.target.value);
+                      }
+                    }}
+                    aria-invalid={!!errors.model}
+                    aria-describedby={modelDescribedBy}
+                  >
+                    <option value="" disabled>
+                      Select a model
                     </option>
-                  ))}
-                  <option value="__other__">Other...</option>
-                </select>
+                    {/* A configured model that isn't in the fetched list still
+                        needs an option of its own, or the select renders blank
+                        and React warns about a value with no matching option. */}
+                    {values.model && !modelList.includes(values.model) && (
+                      <option value={values.model}>{values.model} (current)</option>
+                    )}
+                    {modelList.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                    <option value="__other__">Other...</option>
+                  </select>
+                </span>
               ) : (
                 <input
                   id={id('model')}

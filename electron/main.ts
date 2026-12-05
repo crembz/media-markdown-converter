@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, screen, session, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, nativeTheme, screen, session, shell } from 'electron';
 import { extname, isAbsolute, join } from 'path';
 import { fileURLToPath } from 'url';
 import { readFileSync, writeFileSync } from 'fs';
@@ -7,9 +7,11 @@ import { readFileSync, writeFileSync } from 'fs';
 // never drift apart on which extensions the app actually opens.
 import { READABLE_EXTENSIONS } from '../src/utils/pathGuards';
 // Leaf module under src/ (same value-import precedent): the window background
-// must match the renderer's --bg token so a dark app never opens on Electron's
-// default #FFFFFF. theme.test.ts pins the two together.
-import { APP_BACKGROUND } from '../src/utils/theme';
+// must match the renderer's --bg token per scheme so neither scheme ever
+// opens on a foreign colour. theme.test.ts pins the constants to the
+// stylesheet's light-dark() pair; resolveScheme is the SAME pure resolver the
+// renderer uses (src/App.tsx), so main and renderer cannot disagree.
+import { backgroundForScheme, resolveScheme, type Appearance } from '../src/utils/theme';
 import { registerAudioIpc } from './ipc/audio';
 import { registerConfigIpc } from './ipc/config';
 import { registerFileIpc } from './ipc/files';
@@ -48,6 +50,49 @@ const MIN_VISIBLE_ON_DISPLAY = 64;
 const WINDOW_STATE_SAVE_DEBOUNCE_MS = 500;
 
 let mainWindow: BrowserWindow | null = null;
+
+// ---------------------------------------------------------------------------
+// Theme (PLAN.md D7)
+//
+// The renderer owns the choice (config.appearance) and paints itself via the
+// data-theme attribute; this side only needs the SAME value for the window
+// backgroundColor and nativeTheme (native widgets, and the prefers-color-scheme
+// the renderer's matchMedia sees). Chosen mechanism: a 'set-theme' send from
+// the renderer (preload's setTheme) PLUS a guarded plaintext read at startup —
+// same precedent as watchFolderConfigured below — because the FIRST paint
+// happens before any renderer code runs and must already match the saved
+// choice. nativeTheme.themeSource alone can't paint backgroundColor, so the
+// renderer push is needed regardless; the startup read only removes the
+// launch flash for explicit light/dark users.
+// ---------------------------------------------------------------------------
+let storedAppearance: Appearance = 'system';
+
+/**
+ * The saved appearance choice, read straight from config.json (guarded
+ * plaintext read — same shape as watchFolderConfigured: unreadable/corrupt/
+ * unknown value all mean 'system', today's behaviour). Only the appearance
+ * key is looked at; nothing about the file's other contents is logged.
+ */
+function readStoredAppearance(): Appearance {
+  try {
+    const parsed = JSON.parse(readFileSync(configPath, 'utf-8')) as { appearance?: unknown };
+    if (parsed?.appearance === 'light' || parsed?.appearance === 'dark') return parsed.appearance;
+  } catch {
+    // No config yet, or unreadable — 'system' is the correct default.
+  }
+  return 'system';
+}
+
+/** Point nativeTheme + the window background at the current choice. Idempotent;
+ *  safe before the window exists (the backgroundColor then lands at creation). */
+function applyTheme(): void {
+  nativeTheme.themeSource = storedAppearance;
+  // resolveScheme ignores systemDark for explicit choices, so the only scheme
+  // this reads is the OS one — and nativeTheme.shouldUseDarkColors IS the OS
+  // reading while themeSource is 'system' (the value set one line above).
+  const scheme = resolveScheme(storedAppearance, nativeTheme.shouldUseDarkColors);
+  mainWindow?.setBackgroundColor(backgroundForScheme(scheme));
+}
 
 // ---------------------------------------------------------------------------
 // OS-opened files (TODO.md "OS integration")
@@ -259,9 +304,10 @@ function createWindow(): void {
     height: bounds.height,
     minWidth: MIN_WINDOW_WIDTH,
     minHeight: MIN_WINDOW_HEIGHT,
-    // Paint the window with the dark base surface before the renderer's first
-    // paint; Electron's #FFFFFF default causes a white flash at launch.
-    backgroundColor: APP_BACKGROUND,
+    // Paint the window with the resolved scheme's base surface before the
+    // renderer's first paint; Electron's #FFFFFF default flashes at launch
+    // behind either scheme (D7 — see the Theme block above).
+    backgroundColor: backgroundForScheme(resolveScheme(storedAppearance, nativeTheme.shouldUseDarkColors)),
     // macOS: keep the native frame but hide the title bar so the app content
     // extends under it, using the native traffic-light controls.
     // Windows/Linux: fully frameless, with a custom title bar drawn in the renderer.
@@ -464,6 +510,23 @@ app.whenReady().then(() => {
   // and the manual one share the module's in-flight promise, so this must be
   // registered before setupAutoUpdater runs.
   registerUpdaterIpc({ getMainWindow: () => mainWindow });
+
+  // D7 theme wiring (see the Theme block above): seed the choice BEFORE the
+  // first window so launch paints the saved scheme, then track runtime
+  // changes from two directions — the renderer's 'set-theme' push (Settings
+  // save) and nativeTheme's own 'updated' event (OS theme flip while in
+  // 'system'). applyTheme is idempotent, so their overlap is harmless. The
+  // handler stays here rather than in electron/ipc/* because it owns the
+  // module-level storedAppearance state and the mainWindow this file creates;
+  // the ipc/* modules get window access through the getMainWindow seam.
+  storedAppearance = readStoredAppearance();
+  applyTheme();
+  nativeTheme.on('updated', applyTheme);
+  ipcMain.on('set-theme', (_event, appearance: unknown) => {
+    if (appearance !== 'system' && appearance !== 'light' && appearance !== 'dark') return;
+    storedAppearance = appearance;
+    applyTheme();
+  });
 
   createWindow();
 

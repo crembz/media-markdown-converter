@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type {
   AppConfig,
+  Appearance,
   ConversionHistoryEntry,
   ElectronAPI,
   UpdateCheckResult,
@@ -63,6 +64,14 @@ const electronAPI: ElectronAPI = {
     return () => {
       ipcRenderer.removeListener('window-state-changed', listener);
     };
+  },
+
+  // D7: fire-and-forget appearance choice — the `set-theme` send channel has
+  // no reply. Main sets nativeTheme.themeSource and re-paints the window
+  // backgroundColor (electron/main.ts owns the handler: it needs the
+  // window-creation-time appearance state that lives there).
+  setTheme: (appearance: Appearance): void => {
+    ipcRenderer.send('set-theme', appearance);
   },
 
   openFolder: async (path: string): Promise<void> => {

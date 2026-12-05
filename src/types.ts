@@ -7,6 +7,12 @@
 // erases completely — nothing from src/ is pulled into those builds at
 // runtime.
 import type { FileKind } from './utils/fileKind';
+import type { Appearance } from './utils/theme';
+
+// Re-exported so the wire contract stays visible in this file: the theme
+// resolver types live in src/utils/theme.ts (a dependency-free leaf the main
+// process value-imports), and ElectronAPI.setTheme below speaks them.
+export type { Appearance };
 
 export type LLMProvider =
   | 'openai'
@@ -79,6 +85,16 @@ export interface AppConfig {
    * and the UI row mirrors `outputFolder`'s read-only + Browse pattern.
    */
   watchFolder?: string;
+  /**
+   * UI colour scheme (PLAN.md D7). Absent = 'system' (follow the OS);
+   * ConfigPanel persists only an explicit 'light'/'dark' (appearanceToPatch
+   * in src/utils/theme.ts owns that rule), so 'system' never sits on disk.
+   * The renderer resolves it against matchMedia and paints via the
+   * `data-theme` attribute on <html>; the same value is pushed to main
+   * (ElectronAPI.setTheme) so the window backgroundColor and native widgets
+   * follow. No VITE_* env var — Settings-only, like the fields above.
+   */
+  appearance?: Appearance;
 
   // Audio-side overrides. Every field is optional so config.json files saved
   // before audio could use a different provider than vision remain valid with
@@ -217,6 +233,14 @@ export interface ElectronAPI {
   closeWindow(): Promise<void>;
   isMaximized(): Promise<boolean>;
   onWindowStateChanged(callback: (data: { maximized: boolean }) => void): () => void;
+  /**
+   * Push the user's appearance choice (D7) to the main process: it sets
+   * `nativeTheme.themeSource` and re-paints the window backgroundColor for
+   * the resolved scheme. Fire-and-forget (`set-theme` send channel, no
+   * reply) — the renderer is the source of truth for the choice and applies
+   * its own half (data-theme on <html>) without waiting.
+   */
+  setTheme(appearance: Appearance): void;
   openFolder(path: string): Promise<void>;
   openDirectoryDialog(): Promise<string | null>;
   fileExists(path: string): Promise<boolean>;
