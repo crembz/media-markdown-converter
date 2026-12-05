@@ -497,7 +497,7 @@ export default function App() {
   // exactly what this replaces. The returned handle is owned by the preview
   // (disposed by replacePreview / reset / unmount); the File is kept for the
   // convert loop, which opens its own per-run handle. The openPdfDocument
-  // await is what the uploader's "Rendering PDF pages..." flag now covers.
+  // await is what the uploader's "Rendering PDF pages…" flag now covers.
   const handlePdfFileSelected = useCallback(async (file: File) => {
     // Open first: a corrupt PDF rejects here before any state is touched,
     // matching the uploader catching render failures the same way.
@@ -632,7 +632,7 @@ export default function App() {
     // the conversion loop did nothing and the file was neither written nor
     // reported. Fail loudly instead — callers already handle the rejection.
     if (!filePath) {
-      throw new Error('This file has no readable path. Load it again with "Browse Files".');
+      throw new Error('This file has no readable path. Load it again with "Browse files".');
     }
 
     if (fileType === 'pdf') {

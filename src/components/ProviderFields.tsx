@@ -1,4 +1,4 @@
-// One provider field block (Provider / API Key / Model / Base URL), rendered
+// One provider field block (Provider / API key / Model / Base URL), rendered
 // twice by ConfigPanel: once for documents (vision) and once for audio
 // (transcription). Presentational only — all state, recall, and fetching live
 // in the useProviderRecall instances ConfigPanel owns and wires in via props.
@@ -52,7 +52,7 @@ export interface ProviderFieldsProps {
   revealKeyLabels: { show: string; hide: string };
   /** Providers for which the Base URL gets the Required badge (per side). */
   requiredUrlProviders: readonly string[];
-  /** Vision only: the "Use API Key" checkbox for local providers. */
+  /** Vision only: the "Use API key" checkbox for local providers. */
   keyToggle?: { show: boolean; checked: boolean; onChange(checked: boolean): void };
   modelList: string[];
   fetching: boolean;
@@ -168,7 +168,7 @@ export default function ProviderFields(props: ProviderFieldsProps) {
       ) : (
         <>
           <div className="form-group">
-            <label htmlFor={id('apiKey')}>API Key</label>
+            <label htmlFor={id('apiKey')}>API key</label>
             {/* No toggle on the audio side: none of the offered audio
                 providers is a local one, and audioUseApiKey is
                 config-file/env-only (passed through on save). */}
@@ -179,7 +179,7 @@ export default function ProviderFields(props: ProviderFieldsProps) {
                   checked={keyToggle.checked}
                   onChange={(e) => keyToggle.onChange(e.target.checked)}
                 />
-                Use API Key
+                Use API key
               </label>
             )}
             <div className="password-input">
@@ -237,7 +237,7 @@ export default function ProviderFields(props: ProviderFieldsProps) {
                         {m}
                       </option>
                     ))}
-                    <option value="__other__">Other...</option>
+                    <option value="__other__">Other…</option>
                   </select>
                 </span>
               ) : (
@@ -263,7 +263,7 @@ export default function ProviderFields(props: ProviderFieldsProps) {
                 disabled={fetching}
                 title={connectButtonTitle}
               >
-                {fetching ? 'Connecting...' : 'Connect'}
+                {fetching ? 'Connecting…' : 'Connect'}
               </button>
             </div>
             {connectResult && (

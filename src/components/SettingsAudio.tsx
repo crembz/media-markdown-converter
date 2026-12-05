@@ -72,7 +72,7 @@ export default function SettingsAudio(props: SettingsAudioProps) {
         onModelSelect={onModelSelect}
         onManualToggle={recall.setManual}
         manual={recall.manual}
-        modelLabel="Audio Model"
+        modelLabel="Audio model"
         placeholders={{
           apiKey: 'Leave blank to use the document API key',
           model: 'Model used for audio transcription',
@@ -88,8 +88,8 @@ export default function SettingsAudio(props: SettingsAudioProps) {
         connectResult={connectResult}
         modelHint={
           effectiveProvider === 'openai-compatible'
-            ? 'Generic OpenAI-compatible servers expose no modality metadata, so this model list is unfiltered. Pick "Other..." to enter any model manually; transcription calls the OpenAI-style /audio/transcriptions endpoint.'
-            : 'Showing audio-capable models from this endpoint. Pick "Other..." to enter any model manually.'
+            ? 'Generic OpenAI-compatible servers expose no modality metadata, so this model list is unfiltered. Pick "Other…" to enter any model manually; transcription calls the OpenAI-style /audio/transcriptions endpoint.'
+            : 'Showing audio-capable models from this endpoint. Pick "Other…" to enter any model manually.'
         }
         errors={{
           // ConfigPanel's shared map keys these under their audio names;

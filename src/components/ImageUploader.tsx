@@ -38,7 +38,7 @@ import type { BatchFile } from '../types';
 /**
  * Imperative handle for App's global Ctrl/⌘+O shortcut (PLAN.md D6) — the
  * chord routes through react-dropzone's own opener, the same path the
- * "Browse Files" button and the dropzone root's Enter/Space use, so there
+ * "Browse files" button and the dropzone root's Enter/Space use, so there
  * is exactly one picker-opening code path. Null in App while the uploader
  * is unmounted (a batch or preview is showing), which is exactly when the
  * chord must not fire.
@@ -52,7 +52,7 @@ interface ImageUploaderProps {
   onImageSelect: (dataUri: string, filename: string) => void;
   /**
    * A single-file PDF is handed up unparsed — App opens a lazy page source
-   * (pages render on demand). Awaited so the "Rendering PDF pages..." flag
+   * (pages render on demand). Awaited so the "Rendering PDF pages…" flag
    * below still covers the openPdfDocument step.
    */
   onPdfSelect: (pdfFile: File) => Promise<void>;
@@ -145,7 +145,7 @@ const ImageUploader = forwardRef<ImageUploaderHandle, ImageUploaderProps>(functi
       } else {
         // No loading state here: this branch only reads paths off the File
         // objects, so it finishes in the same tick — flipping the flag on and
-        // straight back off just flashed "Rendering PDF pages..." at the user.
+        // straight back off just flashed "Rendering PDF pages…" at the user.
         const batchFiles: BatchFile[] = [];
         const unresolved: string[] = [];
 
@@ -175,7 +175,7 @@ const ImageUploader = forwardRef<ImageUploaderHandle, ImageUploaderProps>(functi
 
         // Reported after onFilesSelected, which resets the app-level error.
         if (unresolved.length > 0) {
-          const message = `Could not read a file path for: ${unresolved.join(', ')}. Add them with "Browse Files" instead.`;
+          const message = `Could not read a file path for: ${unresolved.join(', ')}. Add them with "Browse files" instead.`;
           setError(message);
           onError?.(message);
         }
@@ -238,7 +238,7 @@ const ImageUploader = forwardRef<ImageUploaderHandle, ImageUploaderProps>(functi
 
   const { getRootProps, getInputProps, isDragActive, open } = useDropzone(dropzoneOptions);
 
-  // D6: App's Ctrl/⌘+O chord calls this. Mirrors the "Browse Files"
+  // D6: App's Ctrl/⌘+O chord calls this. Mirrors the "Browse files"
   // button's guard exactly — never open the picker while a PDF is
   // rendering, and clear a stale upload error the same way the button does.
   useImperativeHandle(ref, () => ({
@@ -283,7 +283,7 @@ const ImageUploader = forwardRef<ImageUploaderHandle, ImageUploaderProps>(functi
           content below. Enter/Space already open the picker: react-dropzone's
           built-in root onKeyDown fires open() on those keys when the event
           target is the root, so no custom handler is wired (adding one would
-          double-invoke open()). "Browse Files" below stays the redundant
+          double-invoke open()). "Browse files" below stays the redundant
           keyboard path. */}
       <div
         className={`dropzone ${isDragActive ? 'dropzone--active' : ''} ${isLoading ? 'dropzone--loading' : ''}`}
@@ -293,7 +293,7 @@ const ImageUploader = forwardRef<ImageUploaderHandle, ImageUploaderProps>(functi
 
         <div className="dropzone__content">
           {isLoading ? (
-            <p className="dropzone__text">Rendering PDF pages...</p>
+            <p className="dropzone__text">Rendering PDF pages…</p>
           ) : error ? (
             <p className="dropzone__text dropzone__text--error">{error}</p>
           ) : (
@@ -316,14 +316,15 @@ const ImageUploader = forwardRef<ImageUploaderHandle, ImageUploaderProps>(functi
               </svg>
 
               <p className="dropzone__text">
-                {isDragActive
-                  ? 'Drop the files here'
-                  : // D6: the paste hint carries the platform glyph (⌘V on
-                    // macOS, Ctrl+V elsewhere) instead of a hard-coded Ctrl+V.
-                    `Drag & drop images, PDFs, audio, or folders — or paste (${formatShortcut(isMac, 'V')}) — or click to browse`}
+                {isDragActive ? 'Drop the files here' : 'Drop files or click to browse'}
               </p>
 
-              <p className="dropzone__hint">PNG, JPG, GIF, BMP, TIFF, WEBP, PDF, MP3, WAV, M4A, FLAC, OGG, WEBM, AAC — multiple files and folders supported</p>
+              {/* D16: secondary line = formats + the platform-glyph paste
+                  hint (⌘V on macOS, Ctrl+V elsewhere — D6's platformGlyphs
+                  mechanism, kept verbatim). */}
+              <p className="dropzone__hint">
+                {`PNG, JPG, GIF, BMP, TIFF, WEBP, PDF, MP3, WAV, M4A, FLAC, OGG, WEBM, AAC — folders supported, or paste (${formatShortcut(isMac, 'V')})`}
+              </p>
             </>
           )}
         </div>
@@ -341,7 +342,7 @@ const ImageUploader = forwardRef<ImageUploaderHandle, ImageUploaderProps>(functi
           open();
         }}
       >
-        Browse Files
+        Browse files
       </button>
     </div>
   );

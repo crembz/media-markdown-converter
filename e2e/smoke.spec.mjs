@@ -130,7 +130,7 @@ test('open-with png → Convert → mock markdown written to output folder', asy
   // platform put focus inside the <dialog>, and the background (window
   // controls included) is inert — a Tab sweep can never escape.
   await window.getByRole('button', { name: 'Settings', exact: true }).click();
-  const settingsDialog = window.getByRole('dialog', { name: 'LLM Configuration' });
+  const settingsDialog = window.getByRole('dialog', { name: 'LLM configuration' });
   await expect(settingsDialog).toBeVisible();
   const focusInsideDialog = () => window.evaluate(() => {
     const dialog = document.querySelector('dialog[open]');

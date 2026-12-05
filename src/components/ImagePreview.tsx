@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback, useEffect, memo, forwardRef, useImperativeHandle } from 'react';
 import { cachePage, type PageSource } from '../utils/pageSource';
+import { formatShortcut, isDarwin } from '../utils/platformGlyphs';
 import AudioCard from './AudioCard';
 import '../styles.imagepreview.css';
 
@@ -67,6 +68,9 @@ const ImagePreview = forwardRef<ImagePreviewHandle, ImagePreviewProps>(function 
   // a data URI too, so the branch keys unchanged; only how the URI arrives
   // (page 0 of the source) is new.
   const isAudio = pageUri !== null && pageUri.startsWith('data:audio/');
+
+  // D16: shortcut copy carries the platform's glyph (D6's mechanism).
+  const isMac = isDarwin(window.electronAPI?.platform);
 
   // Rebind per source so a PageSource implementation that uses `this` stays
   // valid and the effect below only depends on `loadPage`.
@@ -276,7 +280,7 @@ const ImagePreview = forwardRef<ImagePreviewHandle, ImagePreviewProps>(function 
             className="image-preview__tool-btn"
             onClick={zoomOut}
             aria-label="Zoom out"
-            title="Zoom out (Ctrl + scroll)"
+            title={`Zoom out (${formatShortcut(isMac, 'scroll')})`}
           >
             <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
               <circle cx="5.2" cy="5.2" r="3" fill="none" stroke="currentColor" strokeWidth="1.5" />
@@ -298,7 +302,7 @@ const ImagePreview = forwardRef<ImagePreviewHandle, ImagePreviewProps>(function 
             className="image-preview__tool-btn"
             onClick={zoomIn}
             aria-label="Zoom in"
-            title="Zoom in (Ctrl + scroll)"
+            title={`Zoom in (${formatShortcut(isMac, 'scroll')})`}
           >
             <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
               <circle cx="5.2" cy="5.2" r="3" fill="none" stroke="currentColor" strokeWidth="1.5" />

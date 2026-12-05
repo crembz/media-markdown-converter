@@ -36,7 +36,7 @@ export default function SettingsOutput(props: SettingsOutputProps) {
       <h3 className="config-section__title" id="config-section-output">Output</h3>
 
       <div className="form-group">
-        <label htmlFor="outputFolder">Output Folder</label>
+        <label htmlFor="outputFolder">Output folder</label>
         <div className="output-folder-row">
           <input
             id="outputFolder"
@@ -67,7 +67,7 @@ export default function SettingsOutput(props: SettingsOutputProps) {
       </div>
 
       <div className="form-group">
-        <label htmlFor="outputMode">Output Mode</label>
+        <label htmlFor="outputMode">Output mode</label>
         <span className="select-wrap">
           <select
             id="outputMode"
@@ -80,8 +80,8 @@ export default function SettingsOutput(props: SettingsOutputProps) {
         </span>
         <span className="form-hint">
           {outputMode === 'source'
-            ? 'Each .md is saved next to its source file. A set Output Folder above always wins; a source with no location on disk (a pasted image, say) needs a fixed output folder.'
-            : 'Every .md goes to the Output Folder above.'}
+            ? 'Each .md is saved next to its source file. A set output folder above always wins; a source with no location on disk (a pasted image, say) needs a fixed output folder.'
+            : 'Every .md goes to the output folder above.'}
         </span>
       </div>
 
@@ -106,7 +106,7 @@ export default function SettingsOutput(props: SettingsOutputProps) {
       </div>
 
       <div className="form-group">
-        <label htmlFor="watchFolder">Watch Folder</label>
+        <label htmlFor="watchFolder">Watch folder</label>
         <div className="output-folder-row">
           <input
             id="watchFolder"

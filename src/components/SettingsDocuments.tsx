@@ -64,7 +64,7 @@ export default function SettingsDocuments(props: SettingsDocumentsProps) {
         onManualToggle={recall.setManual}
         manual={recall.manual}
         placeholders={{
-          apiKey: 'sk-...',
+          apiKey: 'sk-…',
           model: 'Enter model name',
           baseUrl: 'https://api.openai.com',
         }}
@@ -79,8 +79,8 @@ export default function SettingsDocuments(props: SettingsDocumentsProps) {
         connectResult={connectResult}
         modelHint={
           provider === 'openrouter'
-            ? 'Showing vision-capable models from OpenRouter\'s catalog. Pick "Other..." to enter any model manually.'
-            : 'Showing all models from this endpoint. Pick "Other..." to enter any model manually.'
+            ? 'Showing vision-capable models from OpenRouter\'s catalog. Pick "Other…" to enter any model manually.'
+            : 'Showing all models from this endpoint. Pick "Other…" to enter any model manually.'
         }
         errors={{
           provider: errors.provider,

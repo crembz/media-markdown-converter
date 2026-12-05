@@ -284,7 +284,7 @@ export async function fetchAudioCapableModels(
     // fallback above — a whisper.cpp server reports the GGUF weights it
     // loaded, e.g. "ggml-large-v3", which matches none of those patterns yet
     // is exactly the model the user wants. Any filtering here would hide the
-    // whole point of the provider, so offer the full list (the UI's "Other..."
+    // whole point of the provider, so offer the full list (the UI's "Other…"
     // entry stays for a server that doesn't implement /models at all).
     case 'openai-compatible':
       return fetchAvailableModels(provider, apiKey, baseUrl);

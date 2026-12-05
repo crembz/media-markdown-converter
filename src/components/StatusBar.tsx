@@ -109,15 +109,15 @@ function StatusBar({
   } else if (isProcessing && convertingPage) {
     statusContent = convertingPage.total > 1
       ? isAudio
-        ? `Transcribing chunk ${convertingPage.current} of ${convertingPage.total}...`
-        : `Converting page ${convertingPage.current} of ${convertingPage.total}...`
-      : 'Converting...';
+        ? `Transcribing chunk ${convertingPage.current} of ${convertingPage.total}…`
+        : `Converting page ${convertingPage.current} of ${convertingPage.total}…`
+      : 'Converting…';
     statusClass = 'status-processing';
   } else if (isProcessing) {
-    statusContent = 'Converting...';
+    statusContent = 'Converting…';
     statusClass = 'status-processing';
   } else if (batchStatus === 'processing') {
-    statusContent = `Processing files... (${filesConverted}/${totalFiles})`;
+    statusContent = `Processing files… (${filesConverted}/${totalFiles})`;
     statusClass = 'status-processing';
   } else if (batchStatus === 'done' || batchStatus === 'error') {
     // One summary for both outcomes — the counts are TEXT (runSummary's
@@ -139,17 +139,17 @@ function StatusBar({
     statusContent = 'Configure your LLM provider to begin';
     statusClass = '';
   } else if (!hasImage) {
-    statusContent = 'Ready — upload an image or PDF to convert';
+    statusContent = 'Ready — drop notes, images, PDFs, or audio to convert';
     statusClass = '';
   } else if (!outputFolder && !saveNextToSource) {
-    statusContent = 'Ready to convert — Set output folder in Settings';
+    statusContent = 'Ready to convert — set output folder in Settings';
     statusClass = '';
   } else if (!outputFolder) {
     statusContent = 'Ready to convert — saving next to each source file';
     statusClass = '';
   } else {
     const displayPath = outputFolder.split(/[\\/]/).pop() || outputFolder;
-    statusContent = `Ready to convert — Output: ${displayPath}`;
+    statusContent = `Ready to convert — output: ${displayPath}`;
     statusClass = '';
   }
 
@@ -226,7 +226,7 @@ function StatusBar({
             className="btn-secondary"
             onClick={onOpenFolder}
           >
-            Open Output Folder
+            Open output folder
           </button>
         )}
       </div>

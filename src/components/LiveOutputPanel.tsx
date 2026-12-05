@@ -317,7 +317,7 @@ function LiveOutputPanel({
             className="live-output-panel__output"
             value={output}
             readOnly
-            placeholder="Converted text will appear here..."
+            placeholder="Converted text will appear here…"
           />
         )
       ) : (
@@ -326,7 +326,7 @@ function LiveOutputPanel({
             <p className="live-output-panel__waiting">Waiting for first token…</p>
           ) : output.length === 0 ? (
             <p className="live-output-panel__preview-empty">
-              Converted text will appear here...
+              Converted text will appear here…
             </p>
           ) : (
             preview

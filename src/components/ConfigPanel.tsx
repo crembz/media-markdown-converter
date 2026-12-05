@@ -274,7 +274,7 @@ export default function ConfigPanel({ config, unconfigured = false, onSave, onCl
   };
 
   // The vision-only "use an API key" toggle changes the save payload, so it
-  // counts as an edit; the "Other..." manual toggle does NOT (neither the
+  // counts as an edit; the "Other…" manual toggle does NOT (neither the
   // toggle nor a model-list fetch reaches toPatch() — only typed/selected
   // values do), and neither is wrapped.
   const handleVisionUseApiKey = (value: boolean) => {
@@ -454,7 +454,7 @@ export default function ConfigPanel({ config, unconfigured = false, onSave, onCl
       onCancel={handleEscape}
       onEscapeKeyDown={handleEscape}
     >
-        <h2 id="config-heading" className="modal-dialog__heading">LLM Configuration</h2>
+        <h2 id="config-heading" className="modal-dialog__heading">LLM configuration</h2>
 
         {/* Transient signal from the main process (PLAN.md R1): these saved
             credentials could not be decrypted, so load blanked only them and
