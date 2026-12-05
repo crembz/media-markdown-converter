@@ -1,0 +1,143 @@
+/* ── Image-preview toolbar + audio card (PLAN.md D15) ─────────────────────
+   Icon tool buttons for the image/PDF preview and the custom audio card that
+   replaces the bare native `<audio controls>`. Component-owned file,
+   imported by ImagePreview.tsx / AudioCard.tsx — the styles.modal.css /
+   styles.preview.css / styles.toasts.css precedent. Colours are :root tokens
+   and color-mix() over them only; every other value rides the D5 scales.
+   There are no element-level rules to inherit, so each skinned control
+   declares its own font-family (the UA font is not the app font). The global
+   :focus-visible ring in styles.css covers focus; nothing here adds one. */
+
+/* A pair/triple of tool buttons (prev/next, zoom-out/percent/zoom-in). The
+   toolbar's own gap separates the groups; this tighter gap binds the buttons
+   inside one group. */
+.image-preview__group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+/* Flat square icon button. The padding gives the readout variant ("100%")
+   room without changing its square silhouette for the 12px SVG icons. */
+.image-preview__tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--control-height-md);
+  height: var(--control-height-md);
+  padding: 0 var(--space-1);
+  background-color: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard);
+}
+
+.image-preview__tool-btn:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+.image-preview__tool-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* The zoom percentage — the toolbar's one live readout and simultaneously
+   the "back to 100%" action, which is also how Ctrl+wheel zoom is made
+   discoverable (tooltips carry the gesture). */
+.image-preview__tool-btn--readout {
+  font-size: var(--text-sm);
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  min-width: 4ch;
+}
+
+/* The sunken container gains padding once a raised card (rather than an
+   edge-to-edge page image) sits inside it. */
+.image-preview__container--audio {
+  padding: var(--space-6);
+}
+
+/* Raised card on the sunken well — the app's D17 depth vocabulary in advance,
+   capped at the old inline 480px-equivalent width (30rem), now a class. */
+.audio-card {
+  width: 100%;
+  max-width: 30rem;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--elevation-1);
+  padding: var(--space-6);
+}
+
+.audio-card__filename {
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audio-card__meta {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.audio-card__controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+/* The one filled control on the card — accent circle, matching the app's
+   primary-action colour, with the icon drawn in --on-accent via currentColor. */
+.audio-card__play-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: var(--control-height-lg);
+  height: var(--control-height-lg);
+  border: none;
+  border-radius: var(--radius-full);
+  background-color: var(--accent);
+  color: var(--on-accent);
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+
+.audio-card__play-btn:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+}
+
+/* Native range input: flex-grown between the two clocks; accent-color makes
+   the thumb/track follow the palette and D7's color-scheme automatically. */
+.audio-card__slider {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+}
+
+.audio-card__time {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* The playback engine (events fire on a display:none media element). Hiding
+   it here — not removing it — is what the D15 ui-shots wait-on change keys
+   off: Playwright sees '.audio-card', never the element. */
+.audio-card__element {
+  display: none;
+}

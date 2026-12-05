@@ -424,7 +424,10 @@ try {
     await clickText(page, 'Replace');
     await page.waitForSelector('.dropzone');
     await page.setInputFiles('input[type="file"]', fixtures.wav);
-    await page.waitForSelector('audio', { timeout: 15_000 });
+    // D15: the audio preview is a custom card now — the native <audio>
+    // element has no controls and is display:none (Playwright-hidden), so
+    // wait on '.audio-card' instead.
+    await page.waitForSelector('.audio-card', { timeout: 15_000 });
     await sleep(500);
     await shot(page, '10-preview-audio');
     await clickText(page, 'Replace');

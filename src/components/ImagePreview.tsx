@@ -1,5 +1,7 @@
 import { useState, useRef, useCallback, useEffect, memo, forwardRef, useImperativeHandle } from 'react';
 import { cachePage, type PageSource } from '../utils/pageSource';
+import AudioCard from './AudioCard';
+import '../styles.imagepreview.css';
 
 /**
  * Imperative zoom handle for App's global +/−/0 shortcuts (PLAN.md D6).
@@ -78,8 +80,15 @@ const ImagePreview = forwardRef<ImagePreviewHandle, ImagePreviewProps>(function 
     [],
   );
 
+  // D15: a plain wheel is deliberately left to native scrolling — that is how
+  // a zoomed-in, overflowing page pans, and the old unconditional
+  // preventDefault blocked exactly that. Only Ctrl (⌘ on mac: the trackpad
+  // pinch gesture reports as ctrlKey, but a real ⌘+wheel must be caught too)
+  // hijacks the wheel for zoom; its discoverability comes from the toolbar's
+  // % reset button and the zoom tooltips, not from the gesture itself.
   const handleWheel = useCallback(
     (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
       const delta = e.deltaY > 0 ? -WHEEL_ZOOM_STEP : WHEEL_ZOOM_STEP;
       setScale((prev) => clampZoom(prev + delta));
@@ -87,18 +96,28 @@ const ImagePreview = forwardRef<ImagePreviewHandle, ImagePreviewProps>(function 
     [],
   );
 
+  const zoomIn = useCallback(() => {
+    setScale((prev) => clampZoom(prev + KEY_ZOOM_STEP));
+  }, []);
+
+  const zoomOut = useCallback(() => {
+    setScale((prev) => clampZoom(prev - KEY_ZOOM_STEP));
+  }, []);
+
   const handleResetZoom = useCallback(() => {
     setScale(1);
   }, []);
 
-  // D6: App's +/−/0 shortcuts call this. Functional setScale keeps it safe
-  // against whatever scale the wheel/page effects last left behind; the
-  // page-change effect below still resets to 100% like any other zoom path.
+  // D6: App's +/−/0 shortcuts call this; since D15 the toolbar's zoom buttons
+  // share the same callbacks, keeping the step/clamp source single. Functional
+  // setScale keeps it safe against whatever scale the wheel/page effects last
+  // left behind; the page-change effect below still resets to 100% like any
+  // other zoom path.
   useImperativeHandle(ref, () => ({
-    zoomIn: () => setScale((prev) => clampZoom(prev + KEY_ZOOM_STEP)),
-    zoomOut: () => setScale((prev) => clampZoom(prev - KEY_ZOOM_STEP)),
+    zoomIn,
+    zoomOut,
     zoomReset: handleResetZoom,
-  }), [handleResetZoom]);
+  }), [zoomIn, zoomOut, handleResetZoom]);
 
   const handlePrevPage = useCallback(() => {
     if (onPageChange && currentPage > 0) {
@@ -168,8 +187,12 @@ const ImagePreview = forwardRef<ImagePreviewHandle, ImagePreviewProps>(function 
 
   // React attaches `wheel` as a passive listener at the root, so
   // e.preventDefault() inside an onWheel prop is a no-op — a native
-  // non-passive listener is the only way to stop the container scrolling
-  // underneath while zooming.
+  // non-passive listener is the only way Ctrl/⌘+wheel can cancel the
+  // browser's own zoom. Plain wheel is deliberately NOT cancelled (D15):
+  // it stays native container scroll, and only Ctrl/⌘+wheel hijacks to
+  // zoom. The listener stays mounted for that single modifier case;
+  // discoverability of the gesture comes from the % reset button and the
+  // zoom tooltips, not from hijacking every wheel event.
   useEffect(() => {
     const el = containerRef.current;
     // The audio branch renders early and never mounts this div; while a page
@@ -190,8 +213,11 @@ const ImagePreview = forwardRef<ImagePreviewHandle, ImagePreviewProps>(function 
           </button>
         </div>
 
-        <div className="image-preview__container">
-          <audio controls src={pageUri!} style={{ width: '100%', maxWidth: 480 }} />
+        {/* D15: the custom AudioCard replaces the bare native <audio controls>
+            (light-themed, inline width). The card owns its own hidden media
+            element; PageSource/disposal above are untouched by the branch. */}
+        <div className="image-preview__container image-preview__container--audio">
+          <AudioCard src={pageUri!} filename={filename} />
         </div>
       </div>
     );
@@ -211,20 +237,77 @@ const ImagePreview = forwardRef<ImagePreviewHandle, ImagePreviewProps>(function 
             Page {currentPage + 1} / {source.count}
           </span>
         )}
-        <span className="image-preview__zoom">{Math.round(scale * 100)}%</span>
+        <span className="image-preview__spacer" />
+        {/* D15 icon toolbar: page stepper (multi-page only) and zoom group.
+            The % readout IS the reset action — one control per D15 spec, and
+            the visible proof that zoom exists. Labels and tooltips are in the
+            sentence case the D16 pass will keep. */}
         {isMultiPage && (
-          <>
-            <button type="button" className="btn-secondary" onClick={handlePrevPage} disabled={!currentPage}>
-              Prev
+          <div className="image-preview__group">
+            <button
+              type="button"
+              className="image-preview__tool-btn"
+              onClick={handlePrevPage}
+              disabled={currentPage === 0}
+              aria-label="Previous page"
+              title="Previous page"
+            >
+              <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                <polyline points="7.5,2.5 4,6 7.5,9.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
             </button>
-            <button type="button" className="btn-secondary" onClick={handleNextPage} disabled={currentPage >= source.count - 1}>
-              Next
+            <button
+              type="button"
+              className="image-preview__tool-btn"
+              onClick={handleNextPage}
+              disabled={currentPage >= source.count - 1}
+              aria-label="Next page"
+              title="Next page"
+            >
+              <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                <polyline points="4.5,2.5 8,6 4.5,9.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
             </button>
-          </>
+          </div>
         )}
-        <button type="button" className="btn-secondary" onClick={handleResetZoom}>
-          Reset Zoom
-        </button>
+        <div className="image-preview__group">
+          <button
+            type="button"
+            className="image-preview__tool-btn"
+            onClick={zoomOut}
+            aria-label="Zoom out"
+            title="Zoom out (Ctrl + scroll)"
+          >
+            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+              <circle cx="5.2" cy="5.2" r="3" fill="none" stroke="currentColor" strokeWidth="1.5" />
+              <line x1="7.5" y1="7.5" x2="10.5" y2="10.5" stroke="currentColor" strokeWidth="1.5" />
+              <line x1="3.6" y1="5.2" x2="6.8" y2="5.2" stroke="currentColor" strokeWidth="1.5" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="image-preview__tool-btn image-preview__tool-btn--readout"
+            onClick={handleResetZoom}
+            aria-label="Reset zoom"
+            title="Reset zoom to 100%"
+          >
+            {Math.round(scale * 100)}%
+          </button>
+          <button
+            type="button"
+            className="image-preview__tool-btn"
+            onClick={zoomIn}
+            aria-label="Zoom in"
+            title="Zoom in (Ctrl + scroll)"
+          >
+            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+              <circle cx="5.2" cy="5.2" r="3" fill="none" stroke="currentColor" strokeWidth="1.5" />
+              <line x1="7.5" y1="7.5" x2="10.5" y2="10.5" stroke="currentColor" strokeWidth="1.5" />
+              <line x1="3.6" y1="5.2" x2="6.8" y2="5.2" stroke="currentColor" strokeWidth="1.5" />
+              <line x1="5.2" y1="3.6" x2="5.2" y2="6.8" stroke="currentColor" strokeWidth="1.5" />
+            </svg>
+          </button>
+        </div>
         <button type="button" className="btn-secondary" onClick={onReplace}>
           Replace
         </button>
