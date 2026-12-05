@@ -1,5 +1,17 @@
-import { useState, useRef, useCallback, useEffect, memo } from 'react';
+import { useState, useRef, useCallback, useEffect, memo, forwardRef, useImperativeHandle } from 'react';
 import { cachePage, type PageSource } from '../utils/pageSource';
+
+/**
+ * Imperative zoom handle for App's global +/−/0 shortcuts (PLAN.md D6).
+ * App holds this ref and calls it only while the preview is showing; the
+ * handle is null while ImagePreview is unmounted, which is exactly when
+ * the zoom keys must not fire.
+ */
+export interface ImagePreviewHandle {
+  zoomIn(): void;
+  zoomOut(): void;
+  zoomReset(): void;
+}
 
 interface ImagePreviewProps {
   /**
@@ -21,7 +33,22 @@ function extractDimensions(img: HTMLImageElement): { width: number; height: numb
   };
 }
 
-function ImagePreview({ source, filename, onReplace, currentPage = 0, onPageChange }: ImagePreviewProps) {
+// Zoom bounds shared by the wheel handler and the D6 keyboard handle, so
+// the two can never drift apart. The keyboard step is larger on purpose:
+// a deliberate increment per press, not a trackpad notch.
+const ZOOM_MIN = 0.25;
+const ZOOM_MAX = 4;
+const WHEEL_ZOOM_STEP = 0.1;
+const KEY_ZOOM_STEP = 0.25;
+
+function clampZoom(next: number): number {
+  return Math.min(Math.max(next, ZOOM_MIN), ZOOM_MAX);
+}
+
+const ImagePreview = forwardRef<ImagePreviewHandle, ImagePreviewProps>(function ImagePreview(
+  { source, filename, onReplace, currentPage = 0, onPageChange },
+  ref,
+) {
   const [scale, setScale] = useState<number>(1);
   const [dimensions, setDimensions] = useState<{ width: number; height: number } | null>(null);
   // The current page's data URI, rendered on demand by the effect below —
@@ -54,8 +81,8 @@ function ImagePreview({ source, filename, onReplace, currentPage = 0, onPageChan
   const handleWheel = useCallback(
     (e: WheelEvent) => {
       e.preventDefault();
-      const delta = e.deltaY > 0 ? -0.1 : 0.1;
-      setScale((prev) => Math.min(Math.max(prev + delta, 0.25), 4));
+      const delta = e.deltaY > 0 ? -WHEEL_ZOOM_STEP : WHEEL_ZOOM_STEP;
+      setScale((prev) => clampZoom(prev + delta));
     },
     [],
   );
@@ -63,6 +90,15 @@ function ImagePreview({ source, filename, onReplace, currentPage = 0, onPageChan
   const handleResetZoom = useCallback(() => {
     setScale(1);
   }, []);
+
+  // D6: App's +/−/0 shortcuts call this. Functional setScale keeps it safe
+  // against whatever scale the wheel/page effects last left behind; the
+  // page-change effect below still resets to 100% like any other zoom path.
+  useImperativeHandle(ref, () => ({
+    zoomIn: () => setScale((prev) => clampZoom(prev + KEY_ZOOM_STEP)),
+    zoomOut: () => setScale((prev) => clampZoom(prev - KEY_ZOOM_STEP)),
+    zoomReset: handleResetZoom,
+  }), [handleResetZoom]);
 
   const handlePrevPage = useCallback(() => {
     if (onPageChange && currentPage > 0) {
@@ -227,10 +263,12 @@ function ImagePreview({ source, filename, onReplace, currentPage = 0, onPageChan
       </div>
     </div>
   );
-}
+});
 
 // Memoized: App re-renders often during conversion (every streamed chunk),
 // and re-rendering the preview means re-decoding nothing less than re-running
 // its effects. Meaningful because `source`/`onPageChange` are stable
 // references in App state and `currentPage` only changes on navigation.
+// memo() forwards the ref through to the forwardRef component, so App's
+// zoom handle (D6) survives the memo boundary.
 export default memo(ImagePreview);

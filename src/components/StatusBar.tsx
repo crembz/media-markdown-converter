@@ -1,5 +1,6 @@
 import React, { memo, useEffect, useRef, useState } from 'react';
 import { estimateCost, UsageInfo } from '../services/llm';
+import { formatShortcut, isDarwin } from '../utils/platformGlyphs';
 
 interface StatusBarProps {
   isProcessing: boolean;
@@ -178,6 +179,11 @@ function StatusBar({
   // file, so the folder requirement (button + ready text) drops away — the
   // mirror of App's handleConvert / runWithConflictCheck gates.
   const saveNextToSource = outputMode === 'source';
+  // D6: the Convert button's tooltip names its global shortcut (App's
+  // window-level keydown listener fires the same handleConvertWithFolder
+  // entry) with the platform's glyph — ⌘Enter on macOS, Ctrl+Enter
+  // elsewhere. Platform never changes at runtime.
+  const isMac = isDarwin(window.electronAPI?.platform);
   // Every branch below assigns both, so no initialiser is needed — the `''`
   // one was dead in every path.
   let statusClass: string;
@@ -283,6 +289,7 @@ function StatusBar({
             className="btn-primary"
             onClick={onConvertWithFolder}
             disabled={!hasConfig || !hasImage || (!outputFolder && !saveNextToSource) || batchStatus === 'done'}
+            title={`Convert (${formatShortcut(isMac, 'Enter')})`}
           >
             Convert
           </button>

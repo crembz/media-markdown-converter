@@ -12,7 +12,7 @@
 // existing webUtils.getPathForFile logic resolves their disk paths exactly
 // like a loose-file drop; clipboard blobs have no path and land on the ''
 // path-less fallback.
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useState } from 'react';
 import { useDropzone, type DropEvent, type DropzoneOptions } from 'react-dropzone';
 import { isAudioFile } from '../utils/fileKind';
 import { resizeIfNeeded } from '../utils/image';
@@ -22,7 +22,21 @@ import {
   isAcceptedMediaName,
 } from '../utils/directoryDrop';
 import { filesFromClipboard } from '../utils/pasteFiles';
+import { formatShortcut, isDarwin } from '../utils/platformGlyphs';
 import type { BatchFile } from '../types';
+
+/**
+ * Imperative handle for App's global Ctrl/⌘+O shortcut (PLAN.md D6) — the
+ * chord routes through react-dropzone's own opener, the same path the
+ * "Browse Files" button and the dropzone root's Enter/Space use, so there
+ * is exactly one picker-opening code path. Null in App while the uploader
+ * is unmounted (a batch or preview is showing), which is exactly when the
+ * chord must not fire.
+ */
+export interface ImageUploaderHandle {
+  /** Opens the native file picker. A no-op while a PDF is rendering. */
+  openFilePicker(): void;
+}
 
 interface ImageUploaderProps {
   onImageSelect: (dataUri: string, filename: string) => void;
@@ -95,7 +109,10 @@ function resolveDiskPath(file: File): string {
   }
 }
 
-export default function ImageUploader({ onImageSelect, onPdfSelect, onAudioSelect, onFilesSelected, onLoadingState, onError }: ImageUploaderProps) {
+const ImageUploader = forwardRef<ImageUploaderHandle, ImageUploaderProps>(function ImageUploader(
+  { onImageSelect, onPdfSelect, onAudioSelect, onFilesSelected, onLoadingState, onError },
+  ref,
+) {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -214,6 +231,21 @@ export default function ImageUploader({ onImageSelect, onPdfSelect, onAudioSelec
 
   const { getRootProps, getInputProps, isDragActive, open } = useDropzone(dropzoneOptions);
 
+  // D6: App's Ctrl/⌘+O chord calls this. Mirrors the "Browse Files"
+  // button's guard exactly — never open the picker while a PDF is
+  // rendering, and clear a stale upload error the same way the button does.
+  useImperativeHandle(ref, () => ({
+    openFilePicker: () => {
+      if (isLoading) return;
+      setError(null);
+      open();
+    },
+  }), [isLoading, open]);
+
+  // The platform's modifier glyph for the paste hint below (D6): ⌘V on
+  // macOS, Ctrl+V everywhere else. Platform never changes at runtime.
+  const isMac = isDarwin(window.electronAPI?.platform);
+
   // Paste-to-convert, active while the uploader is mounted (which is while no
   // preview/batch is loaded — exactly when there's something to paste INTO).
   // Text-only clips map to zero files and leave the browser's default paste
@@ -279,7 +311,9 @@ export default function ImageUploader({ onImageSelect, onPdfSelect, onAudioSelec
               <p className="dropzone__text">
                 {isDragActive
                   ? 'Drop the files here'
-                  : 'Drag & drop images, PDFs, audio, or folders — or paste (Ctrl+V) — or click to browse'}
+                  : // D6: the paste hint carries the platform glyph (⌘V on
+                    // macOS, Ctrl+V elsewhere) instead of a hard-coded Ctrl+V.
+                    `Drag & drop images, PDFs, audio, or folders — or paste (${formatShortcut(isMac, 'V')}) — or click to browse`}
               </p>
 
               <p className="dropzone__hint">PNG, JPG, GIF, BMP, TIFF, WEBP, PDF, MP3, WAV, M4A, FLAC, OGG, WEBM, AAC — multiple files and folders supported</p>
@@ -292,6 +326,7 @@ export default function ImageUploader({ onImageSelect, onPdfSelect, onAudioSelec
         type="button"
         className="btn-secondary"
         disabled={isLoading}
+        title={`Browse files (${formatShortcut(isMac, 'O')})`}
         onClick={() => {
           setError(null);
           // react-dropzone's own opener, rather than reaching into the DOM for
@@ -303,4 +338,6 @@ export default function ImageUploader({ onImageSelect, onPdfSelect, onAudioSelec
       </button>
     </div>
   );
-}
+});
+
+export default ImageUploader;

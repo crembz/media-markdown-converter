@@ -17,9 +17,11 @@ import {
   type JobOutcome,
 } from './utils/outcomes';
 import { runPool } from './utils/pool';
+import { resolveHotkey } from './utils/hotkeys';
+import { isDarwin } from './utils/platformGlyphs';
 import type { BatchFile, ConversionHistoryEntry, MediaFileType } from './types';
-import ImageUploader from './components/ImageUploader';
-import ImagePreview from './components/ImagePreview';
+import ImageUploader, { type ImageUploaderHandle } from './components/ImageUploader';
+import ImagePreview, { type ImagePreviewHandle } from './components/ImagePreview';
 import StatusBar from './components/StatusBar';
 import ConfigPanel from './components/ConfigPanel';
 import LiveOutputPanel from './components/LiveOutputPanel';
@@ -81,6 +83,19 @@ function groupConflictPaths(paths: readonly string[]): Array<{ dir: string; name
     else groups.set(dir, [name]);
   }
   return Array.from(groups, ([dir, names]) => ({ dir, names }));
+}
+
+/**
+ * D6: true when a keypress belongs to the element itself — typing into an
+ * input/textarea/select or a contenteditable region must never trigger an
+ * app-wide shortcut. Computed at the listener site (the pure hotkeys module
+ * stays DOM-free and receives the boolean).
+ */
+function isEditableTarget(target: Element | null): boolean {
+  if (!target) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+    || (target as HTMLElement).isContentEditable === true;
 }
 
 export default function App() {
@@ -165,6 +180,12 @@ export default function App() {
   // Guards rapid batch selection: an open that resolves after a newer click
   // must not replace the newer preview.
   const selectSeqRef = useRef(0);
+  // D6 shortcut handles: the uploader's picker trigger (Ctrl/⌘+O) and the
+  // preview's zoom handle (+/−/0). Both are null while their component is
+  // unmounted — exactly when those chords must not fire — so the keydown
+  // listener reads them at event time instead of mirroring render state.
+  const uploaderRef = useRef<ImageUploaderHandle>(null);
+  const previewZoomRef = useRef<ImagePreviewHandle>(null);
 
   // Streamed deltas are coalesced and flushed once per animation frame.
   // Applying every chunk immediately re-rendered the whole app per token.
@@ -1210,6 +1231,75 @@ export default function App() {
     }
   }, [batchFiles, openPageSourceFromPath, replacePreview]);
 
+  /**
+   * D6: Delete removes the selected batch row (the keydown listener only
+   * fires this while a row holds focus — see the targetIsBatchRow gate in
+   * utils/hotkeys). Outcomes are index-aligned with the rows, so the badge
+   * slot is spliced at the same index or every remaining badge would sit on
+   * the wrong file. The clamped successor row inherits the selection and —
+   * because handleSelectBatchFile keeps "the preview mirrors the selection"
+   * (and Clear's visibility keys off it) — its page source loads under the
+   * same stale-click guard. Deleting the last row falls back to the full
+   * teardown a Clear runs. Note: focus lands on <body> afterwards (the
+   * focused row is gone) — inherent to removing the focused element;
+   * arrows/click re-focus a row, and D2's row handlers pick it up there.
+   */
+  const handleDeleteSelectedRow = useCallback(() => {
+    // The ref, not the state closure: a watch-folder append updates the ref
+    // in the same tick it queues the state (mergePathsIntoBatch), so the
+    // delete always sees the latest batch.
+    const files = batchFilesRef.current;
+    const index = currentFileIndex;
+    const file = files[index];
+    if (!file) return;
+
+    const nextFiles = files.filter((_, i) => i !== index);
+    // Sync mirror before the state commit — the same pattern
+    // mergePathsIntoBatch uses — so the preview load below (and anything
+    // else reading the ref in this tick) sees the shortened batch.
+    batchFilesRef.current = nextFiles;
+    setBatchFiles(nextFiles);
+    setOutcomes((prev) => prev.filter((_, i) => i !== index));
+
+    if (nextFiles.length === 0) {
+      // Last row gone: the teardown a full Clear runs, plus the selection
+      // reset handleFilesSelected would do.
+      resetConversionState();
+      setCurrentFileIndex(0);
+      setCurrentFilename(null);
+      return;
+    }
+
+    const nextIndex = Math.min(index, nextFiles.length - 1);
+    setCurrentFileIndex(nextIndex);
+    const nextFile = nextFiles[nextIndex];
+    if (!nextFile) {
+      // The successor is an invalid row: nothing to preview — dispose the
+      // removed row's source instead of holding a handle for a file that
+      // is no longer in the batch.
+      replacePreview(null);
+      return;
+    }
+    // Mirror handleSelectBatchFile's load for the new selection (identical
+    // seq guard: a newer click or delete must win over this late open).
+    const seq = ++selectSeqRef.current;
+    openPageSourceFromPath(nextFile.filePath, nextFile.fileType)
+      .then((source) => {
+        if (seq !== selectSeqRef.current) {
+          if (source.dispose) {
+            source.dispose().catch((err) => console.error('Failed to dispose page source:', err));
+          }
+          return;
+        }
+        replacePreview(source);
+        setCurrentPage(0);
+      })
+      .catch((err: unknown) => {
+        if (seq !== selectSeqRef.current) return;
+        setError(err instanceof Error ? err.message : 'Failed to load file preview');
+      });
+  }, [currentFileIndex, resetConversionState, openPageSourceFromPath, replacePreview]);
+
   const dismissConflictDialog = useCallback(() => {
     // Dismissing a watch run's dialog drops that run — its entries stay in
     // the batch for a manual Convert — but events queued BEHIND the modal
@@ -1240,7 +1330,110 @@ export default function App() {
 
   const hasPreview = preview !== null;
   const hasBatchFiles = batchFiles.length > 0;
-  const isMac = typeof window.electronAPI !== 'undefined' && window.electronAPI.platform === 'darwin';
+  // D6: the ⌘-vs-Ctrl decision (chords AND the glyphs StatusBar/ImageUploader
+  // render) routes through utils/platformGlyphs — one home, never two opinions.
+  const isMac = isDarwin(window.electronAPI?.platform);
+
+  // The exact mirror of StatusBar's Convert-button enable condition (and its
+  // render gate): config exists + a file is loaded + a writable output target
+  // + not done + not mid-run. The convert chord fires only when the button
+  // would be clickable, so it can never start an invalid conversion.
+  const canConvertShortcut = !!config
+    && (hasPreview || hasBatchFiles)
+    && (!!outputFolder || config.outputMode === 'source')
+    && batchStatus !== 'done'
+    && !isProcessing
+    && batchStatus !== 'processing';
+  // Delete's gate: a valid row is selected AND no run is in flight —
+  // removing a row mid-run would shift the indices the running jobs mark
+  // their outcomes under.
+  const canDeleteShortcut = hasBatchFiles
+    && batchFiles[currentFileIndex] != null
+    && !isProcessing
+    && batchStatus !== 'processing';
+
+  // ── D6: the ONE global keyboard-shortcut listener ────────────────────────
+  // Window-level keydown, attached once per gate-value change (the values
+  // below are primitives/handlers, so streaming chunks — which re-render
+  // App per rAF flush but don't change any of them — never re-attach it).
+  // The listener decides NOTHING itself: DOM facts (dialog open? target
+  // editable? target inside a batch row?) are computed here, the chord →
+  // action decision lives in the pure utils/hotkeys module, and the DOM
+  // handles (picker, zoom) are read from refs at event time — the same
+  // stale-closure discipline the conflict refs use.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      // A component-local handler that already claimed the key wins
+      // (react-dropzone's root Enter/Space, the D2 arrow handlers, the
+      // dialog's Escape veto — none of them overlap the chord set, but
+      // the precedence rule is the contract).
+      if (event.defaultPrevented) return;
+
+      const target = event.target instanceof Element ? event.target : null;
+      const action = resolveHotkey(
+        {
+          isMac,
+          // Suppression facts computed HERE — the pure module stays
+          // DOM-free: an open <dialog> owns the keyboard, and an editable
+          // target owns its keystrokes.
+          dialogOpen: document.querySelector('dialog[open]') !== null,
+          targetEditable: isEditableTarget(target),
+          // Delete's "only in the list" rule: rows carry .batch-file (and
+          // are buttons, never editable, so the editable gate above
+          // already passes for them).
+          targetIsBatchRow: target?.closest('.batch-file') != null,
+          previewShowing: previewZoomRef.current != null,
+          hasSelection: canDeleteShortcut,
+          canConvert: canConvertShortcut,
+          // The picker only exists while the uploader (and its hidden
+          // input) is mounted — batch/preview views have no picker.
+          canOpenFilePicker: uploaderRef.current != null,
+        },
+        {
+          key: event.key,
+          ctrlKey: event.ctrlKey,
+          metaKey: event.metaKey,
+          altKey: event.altKey,
+          shiftKey: event.shiftKey,
+        },
+      );
+      if (action === 'none') return;
+      // Claimed: keep the platform from acting on the chord too (its own
+      // Ctrl+O, zoom bindings, form submissions, …).
+      event.preventDefault();
+
+      // Every action except 'none' (returned above) — the switch is
+      // exhaustive over the narrowed union, so no default is needed.
+      switch (action) {
+        case 'convert':
+          // The same entry the Convert button calls — the conflict sweep
+          // and the dialog hand-off included.
+          void handleConvertWithFolder();
+          break;
+        case 'openSettings':
+          setShowConfig(true);
+          break;
+        case 'openFilePicker':
+          uploaderRef.current?.openFilePicker();
+          break;
+        case 'deleteSelected':
+          handleDeleteSelectedRow();
+          break;
+        case 'zoomIn':
+          previewZoomRef.current?.zoomIn();
+          break;
+        case 'zoomOut':
+          previewZoomRef.current?.zoomOut();
+          break;
+        case 'zoomReset':
+          previewZoomRef.current?.zoomReset();
+          break;
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isMac, canConvertShortcut, canDeleteShortcut, handleConvertWithFolder, handleDeleteSelectedRow]);
+
   const validFileCount = useMemo(
     () => batchFiles.reduce((n, file) => (file ? n + 1 : n), 0),
     [batchFiles],
@@ -1293,6 +1486,7 @@ export default function App() {
     />
   ) : (!hasPreview || pdfLoading) ? (
     <ImageUploader
+      ref={uploaderRef}
       onImageSelect={handleImageLoaded}
       onPdfSelect={handlePdfFileSelected}
       onAudioSelect={handleAudioLoaded}
@@ -1302,6 +1496,7 @@ export default function App() {
     />
   ) : (
     <ImagePreview
+      ref={previewZoomRef}
       source={preview!}
       filename={currentFilename ?? undefined}
       onReplace={handleRemoveImage}
