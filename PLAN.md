@@ -183,7 +183,12 @@ Pre-flight: commit the uncommitted D19 + PLAN consolidation (it changes
 #### Stage 3 — Layout and flow
 
 **Execution plan (2026-12-05).** Same pipeline as Stage 2: serial `opencode run
---auto -m radiance/qwen4-35b-a3b` (no thinking), parent-run gates + one commit
+--auto` (no thinking). Model: `radiance/qwen4-35b-a3b` from D10 until it
+flaked twice (ECONNRESET→404, then 9 read-only turns + an empty completion
+with zero edits); from then on per the owner's instruction the lanes run
+opencode's configured default, `radiance/flashnext-uncensored` — the same model
+the orchestrating session uses — by OMITTING `-m` rather than naming it.
+Parent-run gates + one commit
 per lane. Order **D10 → D11 → D12 → D13 → D14 → D15 → D16** (the plan's
 "D13/D14/D15 in parallel" is impossible for opencode — one working tree — and
 they contend on `App.tsx`/`styles.css` anyway; D16 last touches every
@@ -202,7 +207,7 @@ Two lanes add `ElectronAPI` members — D10 (notification) and D12
 (types+preload+main handler+caller), wire names frozen on landing.
 New per-lane floors: test count only grows; lint floor is now **1** warning.
 
-##### D10 · Feedback that does not rely on hover — M (frontend + electron)
+##### D10 · Feedback that does not rely on hover — M (frontend + electron) — ✅ done 2026-12-05 (`8027bf7`, via flashnext-uncensored after two qwen4 flakes)
 - Add a toast region (`role="status"`) for run-level errors and completions.
 - Add a waiting state to the live panel between the start of a job and its
   first delta.
