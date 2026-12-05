@@ -10,8 +10,15 @@ import { READABLE_EXTENSIONS } from '../src/utils/pathGuards';
 // must match the renderer's --bg token per scheme so neither scheme ever
 // opens on a foreign colour. theme.test.ts pins the constants to the
 // stylesheet's light-dark() pair; resolveScheme is the SAME pure resolver the
-// renderer uses (src/App.tsx), so main and renderer cannot disagree.
-import { backgroundForScheme, resolveScheme, type Appearance } from '../src/utils/theme';
+// renderer uses (src/App.tsx), so main and renderer cannot disagree. The
+// titleBarOverlay* constants (PLAN.md D8) ride the same module for the same
+// reason — the OS-drawn caption buttons must match --chrome/--text.
+import {
+  backgroundForScheme,
+  resolveScheme,
+  titleBarOverlayForScheme,
+  type Appearance,
+} from '../src/utils/theme';
 import { registerAudioIpc } from './ipc/audio';
 import { registerConfigIpc } from './ipc/config';
 import { registerFileIpc } from './ipc/files';
@@ -21,8 +28,9 @@ import { registerWindowIpc } from './ipc/window';
 
 const isDev = process.env.NODE_ENV === 'development';
 // macOS drives native chrome (frame, traffic lights, default menu with Edit
-// roles for copy/paste); Windows/Linux draw their own title bar and run with
-// no application menu.
+// roles for copy/paste); Windows/Linux hide the native title bar and let the
+// OS draw the caption buttons over it (titleBarOverlay, PLAN.md D8), and run
+// with no application menu.
 const isMac = process.platform === 'darwin';
 
 const userDataPath = app.getPath('userData');
@@ -92,6 +100,14 @@ function applyTheme(): void {
   // reading while themeSource is 'system' (the value set one line above).
   const scheme = resolveScheme(storedAppearance, nativeTheme.shouldUseDarkColors);
   mainWindow?.setBackgroundColor(backgroundForScheme(scheme));
+  // PLAN.md D8: the OS-drawn caption buttons do NOT follow nativeTheme on
+  // Windows (electron/electron#45958), so every theme signal — the startup
+  // seed, the nativeTheme 'updated' flip and the renderer's 'set-theme' push
+  // — re-asserts the overlay colours here. No-op on macOS and under headless
+  // ozone (no overlay was requested — calling setTitleBarOverlay there hits
+  // the same null-delegate crash as the constructor), and safe before the
+  // window exists (the constructor options carry the same values).
+  if (titleBarOverlayEnabled()) mainWindow?.setTitleBarOverlay(titleBarOverlayForScheme(scheme));
 }
 
 // ---------------------------------------------------------------------------
@@ -182,11 +198,34 @@ interface WindowState extends Partial<WindowBounds> {
   maximized: boolean;
 }
 
-// Last known un-maximized bounds. Frameless windows on Windows/Linux report
-// maximized (or off-by-one) bounds from getBounds(), so while the window is
-// maximized the file keeps these instead of re-reading the window.
+// Last known un-maximized bounds. Windows/Linux windows with a hidden title
+// bar report maximized (or off-by-one) bounds from getBounds(), so while the
+// window is maximized the file keeps these instead of re-reading the window.
 let normalBounds: WindowBounds | null = null;
 let windowStateTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * PLAN.md D8 spike finding (measured on Electron 45.6.0, Linux): the
+ * window-controls overlay SIGSEGVs at window creation under headless ozone —
+ * a jump through a null function pointer, there being no window surface for
+ * the caption-button view to attach to. Headless ozone is exactly how the
+ * e2e smoke suite, the ui:shots harness and CI run the app, so the overlay is
+ * skipped in that configuration ONLY: the renderer feature-detects
+ * navigator.windowControlsOverlay, sees visible:false (measured: the API
+ * object exists under headless Electron 45 but never becomes visible), and
+ * draws its custom caption cluster (the documented fallback). Real
+ * Windows/Linux desktops — including Linux with X11/Wayland, whose WCO
+ * support landed around Electron 30 and matured in 43/44 — keep the
+ * OS-drawn buttons.
+ */
+function linuxHeadlessOzone(): boolean {
+  return process.platform === 'linux' && process.argv.includes('--ozone-platform=headless');
+}
+
+/** Whether this window should ask for the OS-drawn caption buttons (D8). */
+function titleBarOverlayEnabled(): boolean {
+  return !isMac && !linuxHeadlessOzone();
+}
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
@@ -310,9 +349,20 @@ function createWindow(): void {
     backgroundColor: backgroundForScheme(resolveScheme(storedAppearance, nativeTheme.shouldUseDarkColors)),
     // macOS: keep the native frame but hide the title bar so the app content
     // extends under it, using the native traffic-light controls.
-    // Windows/Linux: fully frameless, with a custom title bar drawn in the renderer.
-    frame: isMac,
-    titleBarStyle: isMac ? 'hiddenInset' : undefined,
+    // Windows/Linux (PLAN.md D8): native frame with a hidden title bar and
+    // the OS-drawn window-controls overlay, coloured to match the app title
+    // bar (skipped under headless ozone — see linuxHeadlessOzone). The
+    // renderer feature-detects navigator.windowControlsOverlay and keeps its
+    // custom caption cluster ONLY as the fallback for hosts without the
+    // overlay; the minimise/maximise/close IPC and the maximized tracking
+    // stay until the hand checks on real desktops retire them. Overlay
+    // colours are re-applied by applyTheme() on every theme signal
+    // (electron/electron#45958).
+    frame: true,
+    titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
+    titleBarOverlay: titleBarOverlayEnabled()
+      ? titleBarOverlayForScheme(resolveScheme(storedAppearance, nativeTheme.shouldUseDarkColors))
+      : undefined,
     trafficLightPosition: isMac ? { x: 16, y: 14 } : undefined,
     webPreferences: {
       preload: join(__dirname, 'preload.js'),

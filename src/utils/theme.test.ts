@@ -4,10 +4,25 @@ import { describe, expect, it } from 'vitest';
 import {
   APP_BACKGROUND,
   APP_BACKGROUND_LIGHT,
+  TITLEBAR_COLOR,
+  TITLEBAR_COLOR_LIGHT,
+  TITLEBAR_SYMBOL_COLOR,
+  TITLEBAR_SYMBOL_COLOR_LIGHT,
   appearanceToPatch,
   backgroundForScheme,
   resolveScheme,
+  titleBarOverlayForScheme,
 } from './theme';
+
+/** Reads a `light-dark(light, dark)` token pair out of src/styles.css. */
+function stylesheetTokenPair(tokenName: string): [string, string] {
+  const css = readFileSync(join(process.cwd(), 'src', 'styles.css'), 'utf-8');
+  const match = css.match(
+    new RegExp(`--${tokenName}:\\s*light-dark\\(\\s*(#[0-9a-fA-F]{6})\\s*,\\s*(#[0-9a-fA-F]{6})\\s*\\)`),
+  );
+  expect(match, `src/styles.css :root must declare a --${tokenName} light-dark() token pair`).not.toBeNull();
+  return [match![1].toLowerCase(), match![2].toLowerCase()];
+}
 
 describe('APP_BACKGROUND', () => {
   it('are 6-digit hex colours (Electron accepts #RRGGBB)', () => {
@@ -36,6 +51,33 @@ describe('backgroundForScheme', () => {
   it('maps each scheme to its base token', () => {
     expect(backgroundForScheme('light')).toBe(APP_BACKGROUND_LIGHT);
     expect(backgroundForScheme('dark')).toBe(APP_BACKGROUND);
+  });
+});
+
+describe('title bar overlay (PLAN.md D8)', () => {
+  it('mirrors the --chrome light-dark() pair in src/styles.css', () => {
+    const [light, dark] = stylesheetTokenPair('chrome');
+    expect(TITLEBAR_COLOR_LIGHT).toBe(light);
+    expect(TITLEBAR_COLOR).toBe(dark);
+  });
+
+  it('mirrors the --text light-dark() pair in src/styles.css', () => {
+    const [light, dark] = stylesheetTokenPair('text');
+    expect(TITLEBAR_SYMBOL_COLOR_LIGHT).toBe(light);
+    expect(TITLEBAR_SYMBOL_COLOR).toBe(dark);
+  });
+
+  it('returns the full option set per scheme, colours and height together', () => {
+    expect(titleBarOverlayForScheme('light')).toEqual({
+      color: TITLEBAR_COLOR_LIGHT,
+      symbolColor: TITLEBAR_SYMBOL_COLOR_LIGHT,
+      height: expect.any(Number),
+    });
+    expect(titleBarOverlayForScheme('dark')).toEqual({
+      color: TITLEBAR_COLOR,
+      symbolColor: TITLEBAR_SYMBOL_COLOR,
+      height: expect.any(Number),
+    });
   });
 });
 

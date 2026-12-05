@@ -32,6 +32,39 @@ export function backgroundForScheme(scheme: Scheme): string {
   return scheme === 'light' ? APP_BACKGROUND_LIGHT : APP_BACKGROUND;
 }
 
+// Title bar overlay colours (PLAN.md D8). Windows/Linux let the OS draw the
+// caption buttons (titleBarStyle 'hidden' + titleBarOverlay); their backdrop
+// and glyph colours must mirror the app's own title bar — the --chrome and
+// --text tokens in src/styles.css — so the buttons read as part of it. Same
+// leaf-module rules as APP_BACKGROUND: electron/main.ts imports these as
+// values, and theme.test.ts pins the stylesheet's light-dark() pairs so the
+// two can never drift apart.
+/** Overlay backdrop — `--chrome` dark (Mocha mantle). */
+export const TITLEBAR_COLOR = '#181825';
+/** Overlay backdrop — `--chrome` light (Latte mantle). */
+export const TITLEBAR_COLOR_LIGHT = '#e6e9ef';
+/** Overlay caption glyphs — `--text` dark. */
+export const TITLEBAR_SYMBOL_COLOR = '#cdd6f4';
+/** Overlay caption glyphs — `--text` light. */
+export const TITLEBAR_SYMBOL_COLOR_LIGHT = '#4c4f69';
+
+/** Caption-button strip height in px — matches the custom cluster's 36 px buttons. */
+export const TITLEBAR_HEIGHT = 36;
+
+/**
+ * The full `titleBarOverlay` option set for a resolved scheme — one home for
+ * the BrowserWindow constructor AND the setTitleBarOverlay() re-apply, which
+ * every theme signal must run because the overlay colours do not follow
+ * nativeTheme on Windows (electron/electron#45958).
+ */
+export function titleBarOverlayForScheme(
+  scheme: Scheme,
+): { color: string; symbolColor: string; height: number } {
+  return scheme === 'light'
+    ? { color: TITLEBAR_COLOR_LIGHT, symbolColor: TITLEBAR_SYMBOL_COLOR_LIGHT, height: TITLEBAR_HEIGHT }
+    : { color: TITLEBAR_COLOR, symbolColor: TITLEBAR_SYMBOL_COLOR, height: TITLEBAR_HEIGHT };
+}
+
 /**
  * The pure resolver — the single home of "what does the UI look like":
  * an explicit 'light'/'dark' wins outright; 'system' (and an absent config

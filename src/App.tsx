@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AppConfig, loadConfig, saveConfig } from './services/config';
 import { concurrencyFor, resolveAudioSettings, resolveVisionSettings } from './services/providerDefaults';
 import { convertImageToMarkdown, convertAudioToMarkdown, mergeUsage, UsageInfo } from './services/llm';
@@ -97,6 +97,31 @@ function isEditableTarget(target: Element | null): boolean {
   const tag = target.tagName;
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
     || (target as HTMLElement).isContentEditable === true;
+}
+
+/**
+ * PLAN.md D8: true only while the platform draws the window caption buttons
+ * itself (Windows/Linux titleBarOverlay). `navigator.windowControlsOverlay`
+ * is the platform's own switch — the gate is its `visible` flag (measured on
+ * headless Electron 45: the API object exists but never becomes visible;
+ * older builds and macOS leave it undefined entirely), and where no visible
+ * overlay exists the custom .window-controls cluster stays as the fallback.
+ * Its 'changing' event covers maximize/fullscreen and rect changes;
+ * useSyncExternalStore keeps the subscription out of the set-state-in-effect
+ * lint floor (the repo's documented warning ceiling stays at one).
+ */
+function useTitleBarOverlayVisible(enabled: boolean): boolean {
+  const subscribe = useCallback((onStoreChange: () => void) => {
+    const overlay = enabled ? navigator.windowControlsOverlay : undefined;
+    if (!overlay) return () => {};
+    overlay.addEventListener('changing', onStoreChange);
+    return () => overlay.removeEventListener('changing', onStoreChange);
+  }, [enabled]);
+  const getSnapshot = useCallback(
+    () => (enabled ? navigator.windowControlsOverlay?.visible === true : false),
+    [enabled],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot);
 }
 
 export default function App() {
@@ -1356,6 +1381,10 @@ export default function App() {
   // D6: the ⌘-vs-Ctrl decision (chords AND the glyphs StatusBar/ImageUploader
   // render) routes through utils/platformGlyphs — one home, never two opinions.
   const isMac = isDarwin(window.electronAPI?.platform);
+  // D8: the OS draws the caption buttons only where a live window-controls
+  // overlay reports visible; everywhere else (and on macOS, which never draws
+  // the custom cluster anyway) the fallback below stands in.
+  const titleBarOverlayVisible = useTitleBarOverlayVisible(!isMac);
 
   // The exact mirror of StatusBar's Convert-button enable condition (and its
   // render gate): config exists + a file is loaded + a writable output target
@@ -1530,17 +1559,22 @@ export default function App() {
 
   return (
     <div className="container">
-      <div className={`top-bar ${isMac ? 'top-bar--mac' : ''}`}>
+      <div className={`top-bar ${isMac ? 'top-bar--mac' : ''}${titleBarOverlayVisible ? ' top-bar--titlebar-overlay' : ''}`}>
         <h1>Media → Markdown Converter</h1>
         <div className="top-bar__controls">
           <button className="btn-secondary" onClick={() => setShowConfig(true)}>
             Settings
           </button>
-          {/* Accessible names (PLAN.md D2): the caption buttons contain only a
-              decorative SVG, so without these a screen reader announces
-              "button" three times in a row. The maximize label follows the
-              tracked maximized state; D8 may retire this whole cluster. */}
-          {!isMac && (
+          {/* PLAN.md D8 fallback: rendered ONLY where the OS does not draw the
+              caption buttons (no windowControlsOverlay / not visible) — on
+              overlay hosts the OS strip replaces this cluster and the title
+              bar insets itself via env(titlebar-area-*). Accessible names
+              (PLAN.md D2): the buttons contain only a decorative SVG, so
+              without these a screen reader announces "button" three times in
+              a row. The maximize label follows the tracked maximized state.
+              Retirement of this cluster + its IPC waits for the hand checks
+              on real Windows/Linux desktops the plan defers. */}
+          {!isMac && !titleBarOverlayVisible && (
             <div className="window-controls">
               <button className="window-controls__btn window-controls__btn--minimize" aria-label="Minimize" onClick={() => window.electronAPI.minimizeWindow()}>
                 <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><line x1="2" y1="6" x2="10" y2="6" stroke="currentColor" strokeWidth="1.5"/></svg>

@@ -235,6 +235,24 @@ body {
   padding-left: 5rem;
 }
 
+/* PLAN.md D8 — OS-drawn caption buttons (Windows/Linux titleBarOverlay). The
+   renderer adds this class ONLY while navigator.windowControlsOverlay reports
+   visible, so on every other host (macOS, fallback hosts, headless) the
+   env() fallbacks below leave the plain -webkit-app-region drag above exactly
+   as it was. The overlay's button strip is drawn by the OS over the
+   top-right of the client area, and the titlebar-area rect excludes it:
+   padding-right therefore insets the app content (Settings, and with it the
+   right edge of the drag strip) past the buttons, and padding-left honours a
+   non-zero titlebar-area-x. titlebar-area-y is 0 by construction — the strip
+   docks to the top edge — so it needs no term. The overlay paints its own
+   --chrome/--text backdrop (src/utils/theme.ts), so the inset area reads as
+   continuous title bar. */
+.top-bar--titlebar-overlay {
+  padding-left: max(env(titlebar-area-x, 0px), var(--space-4));
+  padding-right: max(calc(100% - env(titlebar-area-width, 100%)), var(--space-4));
+  min-height: env(titlebar-area-height, 0px);
+}
+
 .top-bar__controls {
   display: flex;
   align-items: center;
