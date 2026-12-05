@@ -156,6 +156,13 @@ const electronAPI: ElectronAPI = {
     return ipcRenderer.invoke('append-history', entry);
   },
 
+  // D10: desktop notification for unattended watch runs — the main process
+  // (electron/ipc/system.ts) owns the Notification; resolves silently when
+  // the platform has no notification support.
+  notify: async (title: string, body: string): Promise<void> => {
+    return ipcRenderer.invoke('notify', title, body);
+  },
+
   // Updater surface (electron/ipc/updater.ts). Channel names are the frozen
   // wire protocol; onUpdateStatus wraps the listener exactly like
   // onWindowStateChanged so the raw IpcRendererEvent never crosses the

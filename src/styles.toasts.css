@@ -1,0 +1,104 @@
+/* ── Toast region (PLAN.md D10) ────────────────────────────────────────────
+   Run-level feedback that does not rely on hover: completions and errors
+   surface as stacked cards above the status bar. Component-owned file,
+   imported by src/components/Toasts.tsx — the styles.modal.css /
+   styles.preview.css precedent — so nothing here collides with styles.css
+   (D5 owns that file). Colours follow the C4 rule: :root tokens and
+   color-mix() over them only, no literals, no rgba(), no !important, no
+   inline styles. Non-colour values reference the D5 token scales; the one
+   exception is the bottom offset, which carries this component's geometry
+   (clearing the fixed status bar) and stays exact rem per the spacing-token
+   comment in styles.css. */
+
+.toasts {
+  /* Mirrored by TOAST_AUTO_DISMISS_MS in src/utils/toasts.ts — the JS copy
+     owns the timer because a custom property is not a usable timeout value;
+     change the two together. */
+  --toast-lifetime: 6000ms;
+
+  position: fixed;
+  right: var(--space-4);
+  /* Clears the status bar in its normal row layout (~2.9rem: space-2 padding
+     + a control-height button). At the 45rem tier the bar stacks into
+     columns and can grow past this offset — the z-index below then paints
+     the cards OVER the bar rather than under it, which stays readable and
+     dismissible. D12 reworks the bar and can revisit. */
+  bottom: 4.75rem;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-2);
+  max-width: 22rem;
+  /* Above the fixed status bar (--z-status) — the scale's reserved
+     non-dialog-overlay step, unused until now. */
+  z-index: var(--z-dialog);
+  /* The empty region must never swallow clicks meant for the app behind it;
+     each card re-enables them. */
+  pointer-events: none;
+}
+
+.toasts__card {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-md);
+  box-shadow: var(--elevation-1);
+  color: var(--text);
+  font-size: var(--text-sm);
+  animation: toasts-enter var(--motion-slow) var(--ease-standard);
+}
+
+/* Run-level errors escalate visually to match their role="alert" semantics. */
+.toasts__card--alert {
+  border-left-color: var(--error);
+}
+
+.toasts__text {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.toasts__dismiss {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-size: var(--text-md);
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    color var(--motion-fast) var(--ease-standard),
+    background-color var(--motion-fast) var(--ease-standard);
+}
+
+.toasts__dismiss:hover {
+  color: var(--text);
+  background-color: color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+/* Entrance: one short slide-fade per card. Keyframe animations keep their
+   own cadence per the D5 motion comment; the duration/easing tokens below
+   are the interaction timings the card's entrance borrows. */
+@keyframes toasts-enter {
+  from {
+    opacity: 0;
+    transform: translateY(var(--space-2));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

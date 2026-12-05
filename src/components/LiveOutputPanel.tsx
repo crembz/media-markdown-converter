@@ -15,6 +15,14 @@ interface LiveOutputPanelProps {
    * input is loaded, so the text can still be read and copied.
    */
   isComplete: boolean;
+  /**
+   * D10: a focused job has started but its first streamed delta has not
+   * landed yet — the panel renders the waiting line instead of a blank
+   * output area for that gap. App clears it the moment text arrives (a delta
+   * or an authoritative page/result write) or the run's focus goes idle, so
+   * the component only ever combines it with `!isComplete && output === ''`.
+   */
+  awaitingFirstDelta: boolean;
 }
 
 /** Header view toggle: raw stream text vs rendered markdown (PLAN-FEATURES.md L). */
@@ -28,6 +36,7 @@ function LiveOutputPanel({
   isAudio,
   output,
   isComplete,
+  awaitingFirstDelta,
 }: LiveOutputPanelProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
@@ -100,6 +109,13 @@ function LiveOutputPanel({
       ? (convertingPage.current / convertingPage.total) * 100
       : 0;
 
+  // D10: the waiting line replaces the blank output area for exactly the gap
+  // its prop describes — still converting (not complete), nothing streamed
+  // yet, and a focused job is known to be running. The neutral {0, 0} audio
+  // start and the no-bar rule above are untouched: this is about the OUTPUT
+  // area, never the progress bar.
+  const showWaiting = awaitingFirstDelta && !isComplete && output.length === 0;
+
   return (
     <div className="live-output-panel">
       <div className="live-output-panel__header">
@@ -156,16 +172,22 @@ function LiveOutputPanel({
       )}
 
       {mode === 'raw' ? (
-        <textarea
-          ref={textareaRef}
-          className="live-output-panel__output"
-          value={output}
-          readOnly
-          placeholder="Converted text will appear here..."
-        />
+        showWaiting ? (
+          <div className="live-output-panel__waiting">Waiting for first token…</div>
+        ) : (
+          <textarea
+            ref={textareaRef}
+            className="live-output-panel__output"
+            value={output}
+            readOnly
+            placeholder="Converted text will appear here..."
+          />
+        )
       ) : (
         <div ref={previewRef} className="live-output-panel__preview">
-          {output.length === 0 ? (
+          {showWaiting ? (
+            <p className="live-output-panel__waiting">Waiting for first token…</p>
+          ) : output.length === 0 ? (
             <p className="live-output-panel__preview-empty">
               Converted text will appear here...
             </p>

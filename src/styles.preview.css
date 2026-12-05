@@ -67,6 +67,26 @@
   color: var(--placeholder);
 }
 
+/* ── D10 waiting state ─────────────────────────────────────────────────────
+   The gap between a focused job adopting the preview and its first streamed
+   delta: this line replaces the blank output area (raw mode: in place of the
+   empty textarea; preview mode: in place of the placeholder paragraph). The
+   ellipsis is the single … character, matching StatusBar's 'Splitting
+   recording…'. In raw mode it is the flex:1 centred fill; in preview mode
+   the parent is not a flex container, so the same rules degrade to a plain
+   muted paragraph. Deliberately NOT a live region — the toast region owns
+   the announcements, and a second one would double-speak every run. */
+.live-output-panel__waiting {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+  color: var(--text-muted);
+  font-size: var(--text-md);
+}
+
 /* Block spacing (the global reset zeroes every margin/padding). */
 .live-output-panel__preview > * + * {
   margin-top: 0.85rem;

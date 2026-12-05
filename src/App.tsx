@@ -15,8 +15,17 @@ import {
   outcomeTotals,
   retryableIndices,
   type JobOutcome,
+  type OutcomePatch,
 } from './utils/outcomes';
 import { runPool } from './utils/pool';
+import {
+  dismissToast as removeToast,
+  expireToast,
+  pushToast as appendToast,
+  type ToastEntry,
+  type ToastTone,
+} from './utils/toasts';
+import { runTotalsText, watchRunText, type WatchRunSummary } from './utils/runSummary';
 import { resolveHotkey } from './utils/hotkeys';
 import { resolveScheme } from './utils/theme';
 import { isDarwin } from './utils/platformGlyphs';
@@ -27,6 +36,7 @@ import StatusBar from './components/StatusBar';
 import ConfigPanel from './components/ConfigPanel';
 import LiveOutputPanel from './components/LiveOutputPanel';
 import BatchFileList from './components/BatchFileList';
+import Toasts from './components/Toasts';
 import Modal from './components/Modal';
 
 type ConflictStrategy = 'rename' | 'overwrite' | 'skip';
@@ -165,6 +175,11 @@ export default function App() {
   const [existingFiles, setExistingFiles] = useState<string[]>([]);
   const [showConflictDialog, setShowConflictDialog] = useState(false);
   const [liveOutput, setLiveOutput] = useState('');
+  // D10: a focused job has started but its first delta has not landed — the
+  // LiveOutputPanel waiting-line gate. Set at focus adoption, cleared by the
+  // first delta / authoritative write (handleStreamChunk, setLiveOutputNow),
+  // by the run's focus going idle (releaseFocus), and at every run reset.
+  const [awaitingFirstDelta, setAwaitingFirstDelta] = useState(false);
   const [usageInfo, setUsageInfo] = useState<UsageInfo | null>(null);
 
   // ── Watch folder (lane G) ─────────────────────────────────────────────────
@@ -179,6 +194,25 @@ export default function App() {
   // drain when batchStatus lands on done/error — see the effects below.
   const watchRunActiveRef = useRef(false);
   const watchQueueRef = useRef<number[]>([]);
+
+  // ── D10 run-level feedback ────────────────────────────────────────────────
+  // The toast list (view: components/Toasts.tsx, state rules: the pure
+  // utils/toasts.ts helpers) and the last completed watch run behind the
+  // StatusBar's persistent line. Loading new input never clears lastWatchRun:
+  // it is history, not run state.
+  const [toasts, setToasts] = useState<ToastEntry[]>([]);
+  const [lastWatchRun, setLastWatchRun] = useState<WatchRunSummary | null>(null);
+  const toastSeqRef = useRef(0);
+  // Set by startWatchRun, CONSUMED at handleConvert's entry (read into a
+  // local + cleared in the same tick) — the same stale-closure ref pattern as
+  // conflictStrategyRef: the scoped run can start in the tick the flag is
+  // set, and every handleConvert exit path then clears it, so a flag can
+  // never leak into a later manual run's report.
+  const watchRunPendingRef = useRef(false);
+  // Committed-outcomes mirror, read once at a RETRY run's start for the
+  // run-local tally's base (handleConvert deliberately does not depend on
+  // the `outcomes` state — see runTally below).
+  const outcomesRef = useRef(outcomes);
 
   // Read (not subscribed to) inside handleConvert, which the conflict dialog
   // calls immediately after setting them — state wouldn't be visible yet.
@@ -227,6 +261,10 @@ export default function App() {
   }, []);
 
   const handleStreamChunk = useCallback((chunk: string) => {
+    // D10: the first delta ends the panel's waiting gap. Only focused jobs
+    // reach here (showChunk gates), so a background worker's chunks never
+    // touch the flag. Re-setting false is a React bail — free per token.
+    setAwaitingFirstDelta(false);
     pendingChunksRef.current += chunk;
     if (flushHandleRef.current !== null) return;
 
@@ -246,7 +284,29 @@ export default function App() {
   const setLiveOutputNow = useCallback((text: string) => {
     cancelPendingChunks();
     setLiveOutput(text);
+    // D10: an authoritative non-empty write (a finished page, the final
+    // result, an abort salvage) ends the waiting gap even when no delta ever
+    // streamed. The empty writes (run start, focus adoption) must NOT clear
+    // it — adoption sets the flag right after clearing the panel.
+    if (text) setAwaitingFirstDelta(false);
   }, [cancelPendingChunks]);
+
+  // ── D10 toast helpers ─────────────────────────────────────────────────────
+  // Thin setState wrappers over the pure utils/toasts.ts reducers; both are
+  // stable so ToastCard's auto-dismiss timers never restart on App re-renders
+  // (App re-renders on every flushed streaming batch).
+  const pushRunToast = useCallback((tone: ToastTone, text: string) => {
+    const id = ++toastSeqRef.current;
+    setToasts((prev) => appendToast(prev, { id, tone, text }));
+  }, []);
+
+  const handleDismissToast = useCallback((id: number) => {
+    setToasts((prev) => removeToast(prev, id));
+  }, []);
+
+  const handleExpireToast = useCallback((id: number) => {
+    setToasts((prev) => expireToast(prev, id));
+  }, []);
 
   useEffect(() => cancelPendingChunks, [cancelPendingChunks]);
 
@@ -281,6 +341,10 @@ export default function App() {
   useEffect(() => {
     batchStatusRef.current = batchStatus;
   }, [batchStatus]);
+
+  useEffect(() => {
+    outcomesRef.current = outcomes;
+  }, [outcomes]);
 
   useEffect(() => {
     loadConfig().then(setConfig);
@@ -352,6 +416,7 @@ export default function App() {
     setError(null);
     setConvertingPage(null);
     setAudioSplit(null);
+    setAwaitingFirstDelta(false);
     setBatchStatus('idle');
     setOutcomes([]);
     setUsageInfo(null);
@@ -518,6 +583,13 @@ export default function App() {
    * land in `onlyIndices`.
    */
   const handleConvert = useCallback(async (_event?: unknown, onlyIndices?: number[]) => {
+    // D10: consume the watch-run flag FIRST — reportRunEnd (below) reports
+    // through the local, so every exit path (including the early returns and
+    // a conflict-dialog hand-off) leaves the ref cleared and a manual run can
+    // never inherit a previous watch run's notification.
+    const isWatchRun = watchRunPendingRef.current;
+    watchRunPendingRef.current = false;
+
     if (!config) return;
     // A 'source'-mode run with no folder set writes each .md next to its own
     // source file (resolveOutTarget), so it needs no outputFolder; an
@@ -608,6 +680,9 @@ export default function App() {
       // The preview is cleared at *adoption*, not at job start: a worker
       // that starts in the background must not wipe the focused job's text.
       setLiveOutputNow('');
+      // D10: the waiting gap opens with the focus — cleared by the first
+      // delta (handleStreamChunk) or authoritative write (setLiveOutputNow).
+      setAwaitingFirstDelta(true);
       setAudioSplit(null);
     };
     const releaseFocus = (index: number) => {
@@ -619,8 +694,13 @@ export default function App() {
       }
       // The last job out leaves its finished text on screen — focus simply
       // goes idle until a new run adopts a job.
-      if (lowest === -1) focus.index = -1;
-      else adoptFocus(lowest);
+      if (lowest === -1) {
+        focus.index = -1;
+        // D10: no job holds the preview anymore — the waiting line must not
+        // outlive the run's last focused job (the pool is settling; an abort
+        // that streamed nothing would otherwise leave it hanging).
+        setAwaitingFirstDelta(false);
+      } else adoptFocus(lowest);
     };
 
     /**
@@ -642,7 +722,7 @@ export default function App() {
       // while this job holds the preview — a background job's salvage must
       // not overwrite the focused job's text.
       if (focus.index === job.index) setLiveOutputNow(text);
-      setOutcomes((prev) => markOutcome(prev, job.index, { status: 'converted', partial: true }));
+      markRunOutcome(job.index, { status: 'converted', partial: true });
       logHistory(job, { output: outputPath, partial: true });
     };
 
@@ -711,15 +791,64 @@ export default function App() {
     // A full run gets a fresh slot per job (single-file mode: one slot at
     // index 0). A retry leaves converted/skipped badges where they are and
     // only re-queues the retried slots — clearing their stale error.
+    //
+    // D10: the same base seeds the run-local tally (`runTally`) — the mirror
+    // every mark below updates ALONGSIDE the state (markRunOutcome), so the
+    // run-end feedback (summary toast, watch notification, last-auto-run
+    // line) has exact totals synchronously when the pool settles, before
+    // React has committed the final marks. Reading the `outcomes` state at
+    // that moment would report the PREVIOUS run; the retry base reads the
+    // committed-outcomes mirror (outcomesRef), which at run start IS the
+    // committed state (handleConvert deliberately does not depend on the
+    // state itself). A watch event arriving mid-run grows the state array
+    // (mergePathsIntoBatch) but not this mirror — those extra slots are
+    // pending, never marked by this run, and outcomeTotals ignores them, so
+    // the totals stay exact.
+    const requeuePatch: OutcomePatch = { status: 'pending', error: undefined, partial: undefined };
+    const runTally: { list: JobOutcome[] } = {
+      list: onlyIndices
+        ? markOutcomes(outcomesRef.current, onlyIndices, requeuePatch)
+        : createOutcomes(batch.length > 0 ? batch.length : currentFilename ? 1 : 0),
+    };
     if (onlyIndices) {
-      setOutcomes((prev) => markOutcomes(prev, onlyIndices, {
-        status: 'pending',
-        error: undefined,
-        partial: undefined,
-      }));
+      setOutcomes((prev) => markOutcomes(prev, onlyIndices, requeuePatch));
     } else {
-      setOutcomes(createOutcomes(batch.length > 0 ? batch.length : currentFilename ? 1 : 0));
+      setOutcomes(runTally.list);
     }
+    const markRunOutcome = (index: number, patch: OutcomePatch): void => {
+      runTally.list = markOutcome(runTally.list, index, patch);
+      setOutcomes((prev) => markOutcome(prev, index, patch));
+    };
+
+    /**
+     * D10 run-end feedback — fired synchronously where the pool settles, so
+     * the exact totals come from the run-local tally instead of uncommitted
+     * state. ONE summary toast per run (done → polite status, error → alert;
+     * a fatal message wins over the totals), plus — for a WATCH run only —
+     * the unattended pair: the StatusBar's persistent last-auto-run line and
+     * an OS notification. The notification and the line share the fixed
+     * "N converted, M failed" format and fire only when the run actually
+     * converted or failed something (an all-skipped run has no report worth
+     * interrupting for). The notification is best-effort by contract
+     * (types.ts): a failure logs, never changes the run; the electronAPI
+     * guard keeps the path inert outside Electron (unit tests).
+     */
+    const reportRunEnd = (outcome: 'done' | 'error', fatal: string | null): void => {
+      const totals = outcomeTotals(runTally.list);
+      const text = fatal ?? runTotalsText(totals) ?? 'Done — no files converted';
+      pushRunToast(fatal !== null || hadFailure ? 'alert' : 'status', text);
+      if (!isWatchRun || totals.converted + totals.failed === 0) return;
+      setLastWatchRun({ at: Date.now(), converted: totals.converted, failed: totals.failed });
+      const title = outcome === 'done' ? 'Conversion finished' : 'Conversion finished with errors';
+      if (typeof window.electronAPI !== 'undefined') {
+        void window.electronAPI
+          .notify(title, watchRunText(totals.converted, totals.failed))
+          .catch((err: unknown) => {
+            console.warn('Failed to raise the watch-run notification:', err);
+          });
+      }
+    };
+
     // Usage is run-wide now (see handleUsage): reset once here, not per file.
     setUsageInfo(null);
     setLiveOutputNow('');
@@ -728,6 +857,9 @@ export default function App() {
     // remount, which is why this adds no new set-state-in-effect warning).
     setAudioSplit(null);
     setRunId((n) => n + 1);
+    // D10: the waiting gap opens with the first focus adoption, not with the
+    // run — a stale true from a previous run must not pre-mark this one.
+    setAwaitingFirstDelta(false);
 
     /**
      * Convert exactly one job: the old sequential for-of's per-iteration body,
@@ -759,7 +891,7 @@ export default function App() {
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : `Could not resolve an output path for ${job.filename}`;
         console.error(`Failed to resolve output path for ${job.filename}:`, err);
-        setOutcomes((prev) => markOutcome(prev, job.index, { status: 'failed', error: message }));
+        markRunOutcome(job.index, { status: 'failed', error: message });
         logHistory(job, { error: message });
         hadFailure = true;
         return;
@@ -770,7 +902,7 @@ export default function App() {
       // stored), so same-named outputs in different source directories
       // can't collide.
       if (strategy === 'skip' && existing.includes(joinOutPath(target.dir, target.mdName))) {
-        setOutcomes((prev) => markOutcome(prev, job.index, { status: 'skipped' }));
+        markRunOutcome(job.index, { status: 'skipped' });
         return;
       }
 
@@ -920,7 +1052,7 @@ export default function App() {
           await window.electronAPI.writeFile(joinOutPath(target.dir, targetName), frontmatterFor(job) + result, {
             exclusive: strategy !== 'overwrite',
           });
-          setOutcomes((prev) => markOutcome(prev, job.index, { status: 'converted' }));
+          markRunOutcome(job.index, { status: 'converted' });
           logHistory(job, { output: joinOutPath(target.dir, targetName) });
         } finally {
           // Free this file's pages the moment its work is done — success,
@@ -947,7 +1079,7 @@ export default function App() {
             await writeAbortedPartial(job, target, result);
           } catch (writeErr: unknown) {
             console.error(`Failed to write partial output for ${job.filename}:`, writeErr);
-            setOutcomes((prev) => markOutcome(prev, job.index, { status: 'failed', error: message }));
+            markRunOutcome(job.index, { status: 'failed', error: message });
             // The salvage write threw, so writeAbortedPartial logged nothing —
             // this is the job's outcome line.
             logHistory(job, { error: message });
@@ -959,7 +1091,7 @@ export default function App() {
         // input to 'Retry failed only') — not in the app-wide `error`
         // string, so the status bar can show the run summary instead of
         // the last raw message.
-        setOutcomes((prev) => markOutcome(prev, job.index, { status: 'failed', error: message }));
+        markRunOutcome(job.index, { status: 'failed', error: message });
         logHistory(job, { error: message });
         hadFailure = true;
       } finally {
@@ -990,19 +1122,29 @@ export default function App() {
 
       if (abortController.signal.aborted) {
         setBatchStatus('error');
+        // D10: no completion feedback on an abort — the user just pressed it,
+        // and the status bar already carries the salvaged partials' summary.
+        // The watch flag was consumed at entry, so nothing leaks either.
       } else {
         // A failure shouldn't leave the Convert button permanently disabled
         // (batchStatus === 'done' disables it) — falling back to 'error' lets
         // the user retry immediately instead of reloading the file(s).
-        setBatchStatus(hadFailure ? 'error' : 'done');
+        const outcome = hadFailure ? 'error' : 'done';
+        setBatchStatus(outcome);
         conflictStrategyRef.current = null;
         setExistingFiles([]);
+        reportRunEnd(outcome, null);
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'An unknown error occurred';
       if (message !== 'The operation was aborted') {
         setError(message);
         setBatchStatus('error');
+        // D10: the run-level fatal — the toast carries the message itself,
+        // which beats any totals for a run that never got going; a watch run
+        // still gets its notification pair (the report is the point of the
+        // unattended mode).
+        reportRunEnd('error', message);
       }
     } finally {
       setIsProcessing(false);
@@ -1020,7 +1162,7 @@ export default function App() {
   }, [
     config, outputFolder, currentFilename, currentSourcePath,
     openPageSourceFromPath, handleStreamChunk, handleUsage, handleAudioProgress,
-    setLiveOutputNow,
+    setLiveOutputNow, pushRunToast,
   ]);
 
   const handleAbort = useCallback(() => {
@@ -1124,9 +1266,14 @@ export default function App() {
    */
   const startWatchRun = useCallback((indices: number[]) => {
     watchRunActiveRef.current = true;
+    // D10: marks this run's completion as one that owes the unattended
+    // report (notification + last-auto-run line). handleConvert consumes it
+    // at entry; dismissConflictDialog clears it if the run is dropped.
+    watchRunPendingRef.current = true;
     void runWithConflictCheck(indices).catch((err: unknown) => {
       console.warn('Watch-folder run failed:', err);
       watchRunActiveRef.current = false;
+      watchRunPendingRef.current = false;
     });
   }, [runWithConflictCheck]);
 
@@ -1355,6 +1502,9 @@ export default function App() {
     // the batch is not processing (a dialog only ever opens pre-run).
     const wasWatchRun = watchRunActiveRef.current;
     watchRunActiveRef.current = false;
+    // D10: the dropped run never reaches handleConvert, so it never consumes
+    // the flag — clear it here or the NEXT run would report as a watch run.
+    watchRunPendingRef.current = false;
     setShowConflictDialog(false);
     conflictStrategyRef.current = null;
     retryIndicesRef.current = null;
@@ -1606,6 +1756,7 @@ export default function App() {
               isAudio={isAudio}
               output={liveOutput}
               isComplete={batchStatus === 'done'}
+              awaitingFirstDelta={awaitingFirstDelta}
             />
           </div>
         ) : (
@@ -1639,6 +1790,7 @@ export default function App() {
         onOpenFolder={handleOpenFolder}
         watchingFolder={watching ? watchFolderSetting : null}
         watchNote={watchNote}
+        lastAutoRun={lastWatchRun}
         onStopWatch={handleStopWatch}
       />
 
@@ -1687,6 +1839,13 @@ export default function App() {
           </div>
         </Modal>
       )}
+
+      {/* D10 toast region — fixed, above the status bar (z-index --z-dialog);
+          position and stacking live in the component-owned styles.toasts.css,
+          so placement in this tree is irrelevant. Run-level feedback only:
+          one summary toast per finished run, one per run-level fatal error —
+          never per file. */}
+      <Toasts toasts={toasts} onDismiss={handleDismissToast} onExpire={handleExpireToast} />
     </div>
   );
 }

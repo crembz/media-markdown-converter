@@ -305,6 +305,17 @@ export interface ElectronAPI {
    * history failure must never fail the job it describes.
    */
   appendHistory(entry: ConversionHistoryEntry): Promise<void>;
+  /**
+   * Show a desktop notification (PLAN.md D10) — the unattended watch-run
+   * feedback surface. The main process (electron/ipc/system.ts) constructs
+   * an Electron `Notification` and calls `show()`; the invoke resolves
+   * once displayed, or immediately when the platform has no notification
+   * support — the renderer never distinguishes, and there is no permission
+   * flow. Wire name: 'notify' (frozen with this member). Best-effort by
+   * contract like appendHistory: callers must `.catch()` it; a failed
+   * notification never fails the run it reports.
+   */
+  notify(title: string, body: string): Promise<void>;
 
   // ── Updater ──────────────────────────────────────────────────────────────
   // Channel names with electron/ipc/updater.ts are the wire protocol,

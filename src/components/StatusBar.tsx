@@ -1,6 +1,7 @@
 import React, { memo, useEffect, useRef, useState } from 'react';
 import { estimateCost, UsageInfo } from '../services/llm';
 import { formatShortcut, isDarwin } from '../utils/platformGlyphs';
+import { formatWallClock, watchRunText, type WatchRunSummary } from '../utils/runSummary';
 
 interface StatusBarProps {
   isProcessing: boolean;
@@ -39,6 +40,12 @@ interface StatusBarProps {
   /** One-line watch note (no output folder set, or the watcher failed to
    *  start). Shown only when there is no error to show. */
   watchNote?: string | null;
+  /** D10: the last completed watch (auto) run — the small persistent
+   *  'Last auto-run 14:32 — 3 converted, 0 failed' line, so unattended-run
+   *  feedback survives without hovering or watching the window. App owns it
+   *  (set on watch-run completion, session-persistent); null/absent renders
+   *  nothing. */
+  lastAutoRun?: WatchRunSummary | null;
   onStopWatch?: () => void;
   onConvertWithFolder: () => void;
   /** Re-run just the failed batch entries (R2); App wires it to
@@ -86,8 +93,10 @@ function renderSummary(converted: number, skipped: number, failed: number): Reac
 /** Audio-seconds → clock text: '04:12', or '3:36:00' past an hour (long
  * recordings push both the split counter and the elapsed timer over 60m).
  * Shared by the split line and the elapsed clock so the two never drift in
- * format. */
-function formatClock(totalSeconds: number): string {
+ * format. Exported (D10) as the app's ONE duration-clock formatter — the
+ * last-auto-run line's wall-clock stamp is a DIFFERENT format (HH:MM, no
+ * seconds: runSummary's formatWallClock), not a fork of this. */
+export function formatClock(totalSeconds: number): string {
   const s = Math.max(0, Math.floor(totalSeconds));
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
@@ -170,6 +179,7 @@ function StatusBar({
   usageInfo,
   watchingFolder,
   watchNote,
+  lastAutoRun,
   onStopWatch,
   onConvertWithFolder,
   onRetryFailed,
@@ -266,6 +276,21 @@ function StatusBar({
       {watchingFolder && (
         <span className="status-bar__model" title={`Watching ${watchingFolder} for new files`}>
           Watching {watchingFolder.split(/[\\/]/).pop() || watchingFolder}
+        </span>
+      )}
+
+      {/* D10 last-auto-run line: the unattended run's report stays on the bar
+          itself, so nobody has to hover or watch the window for it (the OS
+          notification carries the same numbers at completion time). Reuses
+          the status-bar__model pill — the same no-new-CSS precedent the watch
+          indicators above set; the stamp is runSummary's formatWallClock
+          (a time of day), while formatClock above stays the duration clock. */}
+      {lastAutoRun && (
+        <span
+          className="status-bar__model"
+          title={`Last automatic watch run completed at ${formatWallClock(lastAutoRun.at)}`}
+        >
+          Last auto-run {formatWallClock(lastAutoRun.at)} — {watchRunText(lastAutoRun.converted, lastAutoRun.failed)}
         </span>
       )}
 

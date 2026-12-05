@@ -12,7 +12,10 @@
 //   unwatch-folder      invoke          → void      (close the session)
 //   folder-files        send (us)       → string[]  (de-bounced new files)
 //   append-history      invoke entry    → void      (JSONL append to userData)
-import { ipcMain } from 'electron';
+//   notify              invoke title+body → void    (D10 desktop Notification;
+//                                                    resolves silently when
+//                                                    the platform has none)
+import { ipcMain, Notification } from 'electron';
 import { promises as fs, watch, type FSWatcher } from 'fs';
 import { join } from 'path';
 import type { BrowserWindow } from 'electron';
@@ -164,5 +167,17 @@ export function registerSystemIpc(deps: SystemIpcDeps): void {
     } catch (error) {
       throw new Error(`append-history: failed to write history log: ${(error as Error).message}`, { cause: error });
     }
+  });
+
+  // ── Desktop notification (PLAN.md D10) ───────────────────────────────────
+  // The unattended watch-run surface: only the main process can raise an OS
+  // notification. show() is the whole contract — the invoke resolves once
+  // the Notification was displayed, or immediately when the platform has no
+  // notification support (the renderer must never depend on the difference,
+  // and there is deliberately no permission flow). No window is involved:
+  // the notification is user-facing OS chrome, not app UI.
+  ipcMain.handle('notify', (_event, title: string, body: string): void => {
+    if (!Notification.isSupported()) return;
+    new Notification({ title, body }).show();
   });
 }
