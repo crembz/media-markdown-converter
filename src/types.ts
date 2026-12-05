@@ -242,6 +242,16 @@ export interface ElectronAPI {
    */
   setTheme(appearance: Appearance): void;
   openFolder(path: string): Promise<void>;
+  /**
+   * Reveal the file at `path` in the OS file manager (PLAN.md D12 "Show in
+   * folder" in the live output panel). Wire name: `'show-in-folder'` (frozen
+   * with this member). Guarded like every other renderer-path handler
+   * (`assertSafePath`); resolves with no visible effect when nothing exists
+   * at the path (deliberate — the panel button must never error on a stale
+   * path). Rejects only when the path is unsafe or the reveal itself fails;
+   * callers surface the message.
+   */
+  showInFolder(path: string): Promise<void>;
   openDirectoryDialog(): Promise<string | null>;
   fileExists(path: string): Promise<boolean>;
   splitAudio(audioBase64: string, chunkSeconds: number): Promise<{ dir: string; files: string[] }>;

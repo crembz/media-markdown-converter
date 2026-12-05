@@ -10,6 +10,10 @@ interface BatchFileListProps {
    *  empty (no run yet); entries keep identity until a mark changes them,
    *  so the memo below stays effective during a run. */
   outcomes: JobOutcome[];
+  /** D12: the row whose output the live panel is currently showing (a row
+   *  click opens it, clicking it again collapses). Null = the panel shows the
+   *  run itself. */
+  viewedIndex: number | null;
   onSelect: (index: number) => void;
   onClear: () => void;
 }
@@ -53,7 +57,12 @@ function badgeTitle(outcome: JobOutcome, fallback: string): string {
 // buttons, Enter/Space activates natively, and ArrowUp/ArrowDown move the
 // selection (and focus) to the neighbouring row. The CSS for .batch-file
 // undoes the global button chrome so the rows look identical to the old divs.
-function BatchFileList({ files, currentIndex, showClear, outcomes, onSelect, onClear }: BatchFileListProps) {
+//
+// D12: a converted row (one with a written .md) additionally opens its output
+// in the live panel — App decides that on onSelect; here it is a subtle
+// hover/selected treatment only (token colours, no icons: D17 owns the glyph
+// work, and the converted green border is not reused for the affordance).
+function BatchFileList({ files, currentIndex, showClear, outcomes, viewedIndex, onSelect, onClear }: BatchFileListProps) {
   const validCount = files.reduce((n, file) => (file ? n + 1 : n), 0);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -88,14 +97,21 @@ function BatchFileList({ files, currentIndex, showClear, outcomes, onSelect, onC
           const badge = outcome && outcome.status !== 'pending' ? BADGES[outcome.status] : undefined;
           const statusClass = outcome ? STATUS_CLASS[outcome.status] : null;
           const errorText = outcome?.status === 'failed' ? outcome.error : undefined;
+          // A row whose .md was written is "openable" (finalText may be
+          // capped — the row still opens the panel with Show-in-folder).
+          const viewable = outcome?.status === 'converted' && !!outcome.outputPath;
+          const viewing = viewable && viewedIndex === index;
           return (
             <button
               key={file ? `${file.filePath}:${index}` : `invalid:${index}`}
               type="button"
-              className={`batch-file ${file ? 'batch-file--valid' : 'batch-file--error'} ${currentIndex === index ? 'batch-file--current' : ''} ${statusClass ?? ''}`}
+              className={`batch-file ${file ? 'batch-file--valid' : 'batch-file--error'} ${currentIndex === index ? 'batch-file--current' : ''} ${statusClass ?? ''} ${viewable ? 'batch-file--viewable' : ''} ${viewing ? 'batch-file--viewing' : ''}`}
               onClick={() => onSelect(index)}
               onKeyDown={(event) => handleRowKeyDown(event, index)}
               aria-current={currentIndex === index ? 'true' : undefined}
+              // Toggle semantics for the output view: pressing a viewed row
+              // collapses it again (App), so the AT state says which is which.
+              aria-pressed={viewing ? true : undefined}
               aria-disabled={file ? undefined : 'true'}
             >
               {/* role="img" + aria-label: without it a screen reader reads the

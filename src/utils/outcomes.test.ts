@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  FINAL_TEXT_OVERFLOW_NOTICE,
+  MAX_FINAL_TEXT_BYTES,
   createOutcomes,
   markOutcome,
   markOutcomes,
   outcomeTotals,
   retryableIndices,
+  storeFinalText,
   type JobOutcome,
 } from './outcomes';
 
@@ -112,5 +115,68 @@ describe('retryableIndices', () => {
 
   it('is empty when nothing failed', () => {
     expect(retryableIndices(createOutcomes(2))).toEqual([]);
+  });
+});
+
+describe('storeFinalText (D12 memory cap)', () => {
+  it('stores text at or under the cap verbatim', () => {
+    expect(storeFinalText('hello')).toBe('hello');
+    expect(storeFinalText('')).toBe('');
+    expect(storeFinalText('a'.repeat(MAX_FINAL_TEXT_BYTES))).toBe('a'.repeat(MAX_FINAL_TEXT_BYTES));
+  });
+
+  it('drops text over the cap (the row falls back to Show-in-folder + the overflow notice)', () => {
+    expect(storeFinalText('a'.repeat(MAX_FINAL_TEXT_BYTES + 1))).toBeUndefined();
+    expect(FINAL_TEXT_OVERFLOW_NOTICE).toMatch(/too large/i);
+  });
+
+  it('counts UTF-8 bytes, not characters', () => {
+    // 3 bytes per 'あ': just over the cap in bytes must be dropped even
+    // though it is far under it in characters.
+    const under = 'あ'.repeat(Math.floor(MAX_FINAL_TEXT_BYTES / 3));
+    const over = 'あ'.repeat(Math.floor(MAX_FINAL_TEXT_BYTES / 3) + 1);
+    expect(storeFinalText(under)).toBe(under);
+    expect(storeFinalText(over)).toBeUndefined();
+  });
+});
+
+describe('D12 outcome fields', () => {
+  it('carries outputPath/finalText through a converted mark (success and salvage alike)', () => {
+    let outcomes = createOutcomes(2);
+    outcomes = markOutcome(outcomes, 0, {
+      status: 'converted',
+      outputPath: '/out/a.md',
+      finalText: '# A',
+    });
+    outcomes = markOutcome(outcomes, 1, {
+      status: 'converted',
+      partial: true,
+      outputPath: '/out/b.md',
+      finalText: storeFinalText('# B (partial)'),
+    });
+    expect(outcomes[0]).toEqual({ status: 'converted', outputPath: '/out/a.md', finalText: '# A' });
+    expect(outcomes[1]).toEqual({
+      status: 'converted',
+      partial: true,
+      outputPath: '/out/b.md',
+      finalText: '# B (partial)',
+    });
+  });
+
+  it('a re-queue patch clears stale output data alongside the status', () => {
+    const outcomes = markOutcome(createOutcomes(1), 0, {
+      status: 'failed',
+      error: 'boom',
+      outputPath: '/out/a.md',
+      finalText: 'stale',
+    });
+    const requeued = markOutcome(outcomes, 0, {
+      status: 'pending',
+      error: undefined,
+      partial: undefined,
+      outputPath: undefined,
+      finalText: undefined,
+    });
+    expect(requeued[0]).toEqual({ status: 'pending' });
   });
 });

@@ -88,6 +88,23 @@ export function registerFileIpc(deps: FileIpcDeps): void {
     }
   });
 
+  // D12: reveal a converted file in the OS file manager (PLAN.md "Show in
+  // folder" in the live output panel). Resolves silently when nothing exists
+  // at the path — the panel button must never error on a stale path; only an
+  // unsafe path or a failed reveal rejects.
+  ipcMain.handle('show-in-folder', async (_event, filePath: string): Promise<void> => {
+    filePath = assertSafePath(filePath, 'show-in-folder');
+    try {
+      await fs.access(filePath);
+    } catch {
+      return; // ENOENT and friends: nothing to reveal, resolve quietly.
+    }
+    // showItemInFolder is fire-and-forget: it returns void, so there is no
+    // platform error to observe. If it throws synchronously, the invoke
+    // rejects and the caller surfaces the message.
+    shell.showItemInFolder(filePath);
+  });
+
   ipcMain.handle('file-exists', async (_event, filePath: string): Promise<boolean> => {
     // Was the only renderer-path handler without this guard; the renderer
     // always builds absolute paths, so this cannot regress in practice.

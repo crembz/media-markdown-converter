@@ -14,6 +14,8 @@ import {
   markOutcomes,
   outcomeTotals,
   retryableIndices,
+  storeFinalText,
+  FINAL_TEXT_OVERFLOW_NOTICE,
   type JobOutcome,
   type OutcomePatch,
 } from './utils/outcomes';
@@ -40,8 +42,23 @@ import LiveOutputPanel from './components/LiveOutputPanel';
 import BatchFileList from './components/BatchFileList';
 import Toasts from './components/Toasts';
 import Modal from './components/Modal';
+import { useResizablePanel } from './hooks/useResizablePanel';
 
 type ConflictStrategy = 'rename' | 'overwrite' | 'skip';
+
+/**
+ * D12: the live panel's "clicked row" view — which converted batch row's
+ * output is on screen. `text` is the outcome's cached finalText, or
+ * FINAL_TEXT_OVERFLOW_NOTICE when the output exceeded the cap (the written
+ * path still drives "Show in folder"). Null = the panel shows the run's own
+ * live/last output.
+ */
+interface RowView {
+  index: number;
+  filename: string;
+  text: string;
+  outputPath: string;
+}
 
 /**
  * One file to convert. The batch and single-file flows used to run two
@@ -158,12 +175,12 @@ export default function App() {
   // Honest wait-state for the focused audio job: ffmpeg split progress fed by
   // a best-effort getAudioDuration probe plus onSplitProgress pushes (~1/s
   // while ffmpeg is segmenting). Null = no split story to tell; a null
-  // totalSeconds means the probe failed and the status line renders no
-  // numbers ('Splitting recording…').
+  // totalSeconds means the probe failed and the live panel's split line
+  // renders no numbers ('Splitting recording…').
   const [audioSplit, setAudioSplit] = useState<{ totalSeconds: number | null; outSeconds: number } | null>(null);
-  // Monotonic run counter — keys StatusBar's elapsed clock so every run
-  // remounts it fresh. Remount-per-run avoids a third
-  // react-hooks/set-state-in-effect warning (documented floor is two).
+  // Monotonic run counter — keys the live panel's elapsed clock (D12) so
+  // every run remounts it fresh. Remount-per-run avoids a third
+  // react-hooks/set-state-in-effect warning (documented floor).
   const [runId, setRunId] = useState(0);
   const [batchFiles, setBatchFiles] = useState<Array<BatchFile | null>>([]);
   const [currentFileIndex, setCurrentFileIndex] = useState(0);
@@ -187,6 +204,23 @@ export default function App() {
   // by the run's focus going idle (releaseFocus), and at every run reset.
   const [awaitingFirstDelta, setAwaitingFirstDelta] = useState(false);
   const [usageInfo, setUsageInfo] = useState<UsageInfo | null>(null);
+  // D12: which converted row's output the live panel is showing (null = the
+  // run's own live/last output). Clicking a converted row opens it, clicking
+  // it again collapses; new input and every run start clear it.
+  const [rowView, setRowView] = useState<RowView | null>(null);
+  // D12: pointer/keyboard resize for the processing split (handle element
+  // props, remembered width, and the "stacked below 56.25rem" flag). The
+  // destructuring is load-bearing, not cosmetic: react-hooks v7's refs rule
+  // taints an entire hook-return object that contains refs, so a
+  // `split.attachContainer` in JSX reads as a ref access during render,
+  // while the plain bindings destructuring yields stay lint-clean.
+  const {
+    attachContainer: attachSplitContainer,
+    attachPanel: attachSplitPanel,
+    stacked: splitStacked,
+    panelWidth: splitPanelWidth,
+    handleProps: splitHandleProps,
+  } = useResizablePanel();
 
   // ── Watch folder (lane G) ─────────────────────────────────────────────────
   // `watchPaused` is the StatusBar Stop control: it closes the main-process
@@ -439,6 +473,7 @@ export default function App() {
     setExistingFiles([]);
     setShowConflictDialog(false);
     setCurrentSourcePath(null);
+    setRowView(null);
     singlePdfFileRef.current = null;
     replacePreview(null);
   }, [setLiveOutputNow, replacePreview]);
@@ -682,7 +717,7 @@ export default function App() {
     // handleConvert call, mutated only by this run's workers.
     const runningIndices = new Set<number>();
     const focus = { index: -1 };
-    // Which job currently owns the StatusBar split line (audio runs only).
+    // Which job currently owns the live panel's split line (audio runs only).
     // Like `focus` it is per-run state read through the closure, never
     // captured — the duration probe and every delta check it before writing.
     const splitOwner = { index: -1 };
@@ -735,7 +770,14 @@ export default function App() {
       // while this job holds the preview — a background job's salvage must
       // not overwrite the focused job's text.
       if (focus.index === job.index) setLiveOutputNow(text);
-      markRunOutcome(job.index, { status: 'converted', partial: true });
+      // D12: the salvaged text is the outcome's finalText — cached (capped)
+      // exactly like the success write's, so a row click can show it.
+      markRunOutcome(job.index, {
+        status: 'converted',
+        partial: true,
+        outputPath,
+        finalText: storeFinalText(text),
+      });
       logHistory(job, { output: outputPath, partial: true });
     };
 
@@ -817,7 +859,12 @@ export default function App() {
     // (mergePathsIntoBatch) but not this mirror — those extra slots are
     // pending, never marked by this run, and outcomeTotals ignores them, so
     // the totals stay exact.
-    const requeuePatch: OutcomePatch = { status: 'pending', error: undefined, partial: undefined };
+    const requeuePatch: OutcomePatch = {
+      status: 'pending', error: undefined, partial: undefined,
+      // D12: stale output data must not survive a requeue — a retried slot
+      // only shows a file/text once THIS run has written it.
+      outputPath: undefined, finalText: undefined,
+    };
     const runTally: { list: JobOutcome[] } = {
       list: onlyIndices
         ? markOutcomes(outcomesRef.current, onlyIndices, requeuePatch)
@@ -865,7 +912,10 @@ export default function App() {
     // Usage is run-wide now (see handleUsage): reset once here, not per file.
     setUsageInfo(null);
     setLiveOutputNow('');
-    // Fresh run: drop the last run's split line and hand the StatusBar
+    // D12: a row view open from the previous run must not outrank this run's
+    // stream — the panel shows the run from here.
+    setRowView(null);
+    // Fresh run: drop the last run's split line and hand the live panel's
     // elapsed clock a new key so it restarts at 00:00 (the clock resets by
     // remount, which is why this adds no new set-state-in-effect warning).
     setAudioSplit(null);
@@ -1052,6 +1102,8 @@ export default function App() {
           }
 
           const targetName = targetNameFor(job, target);
+          const outputPath = joinOutPath(target.dir, targetName);
+          const fullText = frontmatterFor(job) + result;
 
           // Always awaited inside this try/catch: a failed write must land
           // as a failed outcome, never silently count as converted.
@@ -1062,11 +1114,13 @@ export default function App() {
           // picked a timestamped name, so an EEXIST under it is a genuine
           // race. `frontmatterFor` is '' unless frontmatter is enabled, so
           // default output stays byte-identical to before the feature.
-          await window.electronAPI.writeFile(joinOutPath(target.dir, targetName), frontmatterFor(job) + result, {
+          await window.electronAPI.writeFile(outputPath, fullText, {
             exclusive: strategy !== 'overwrite',
           });
-          markRunOutcome(job.index, { status: 'converted' });
-          logHistory(job, { output: joinOutPath(target.dir, targetName) });
+          // D12: the outcome carries the written path and (capped) final
+          // text — "Show in folder" and the row-click panel view read them.
+          markRunOutcome(job.index, { status: 'converted', outputPath, finalText: storeFinalText(fullText) });
+          logHistory(job, { output: outputPath });
         } finally {
           // Free this file's pages the moment its work is done — success,
           // abort-return or failure alike — so a batch never accumulates one
@@ -1190,6 +1244,20 @@ export default function App() {
       setError(err instanceof Error ? err.message : 'Failed to open output folder');
     }
   }, [outputFolder]);
+
+  /**
+   * D12: the live panel's "Show in folder" — reveal the written `.md` in the
+   * OS file manager (the frozen `show-in-folder` channel; a stale path
+   * resolves silently main-side, so only an unsafe path or a failed reveal
+   * lands in the error line).
+   */
+  const handleShowInFolder = useCallback(async (path: string) => {
+    try {
+      await window.electronAPI.showInFolder(path);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to show the file in its folder');
+    }
+  }, []);
 
   /**
    * The shared conflict-check flow (R2): sweep the targets this run would
@@ -1443,6 +1511,38 @@ export default function App() {
       setError(err instanceof Error ? err.message : 'Failed to load file preview');
     }
   }, [batchFiles, openPageSourceFromPath, replacePreview]);
+
+  /**
+   * D12: batch row click. On top of the existing selection semantics
+   * (handleSelectBatchFile — highlight + source preview), a CONVERTED row
+   * opens its written output in the live panel from the outcome's cached
+   * finalText (or the overflow notice when the text exceeded the cap; the
+   * Show-in-folder affordance still works there). Clicking the row already
+   * viewed collapses the view again. While any run is in flight rows only
+   * select — the stream owns the panel, never a click.
+   */
+  const handleSelectRow = useCallback((index: number) => {
+    const running = isProcessing || batchStatus === 'processing';
+    const file = batchFiles[index];
+    const outcome = outcomes[index];
+    if (!running && file && outcome?.status === 'converted' && outcome.outputPath) {
+      if (rowView?.index === index) {
+        setRowView(null);
+      } else {
+        setRowView({
+          index,
+          filename: file.filename,
+          text: outcome.finalText ?? FINAL_TEXT_OVERFLOW_NOTICE,
+          outputPath: outcome.outputPath,
+        });
+      }
+    } else if (rowView) {
+      // Selecting anything else ends the row view too — leaving another
+      // file's output up while a different row is selected would lie.
+      setRowView(null);
+    }
+    void handleSelectBatchFile(index);
+  }, [isProcessing, batchStatus, batchFiles, outcomes, rowView, handleSelectBatchFile]);
 
   /**
    * D6: Delete removes the selected batch row (the keydown listener only
@@ -1717,9 +1817,12 @@ export default function App() {
   // 'idle'. A run that produced no text (everything skipped) has nothing to
   // show, so it doesn't linger. A failed run isn't held open either: the
   // status bar carries the summary and each failed row's badge carries its
-  // error, and the Convert button stays enabled.
+  // error, and the Convert button stays enabled. D12 adds one more reason to
+  // mount: a clicked row's output (works from 'error' too — a mixed batch's
+  // successes are still worth reading).
   const showLiveOutput = batchStatus === 'processing'
-    || (batchStatus === 'done' && liveOutput.length > 0);
+    || (batchStatus === 'done' && liveOutput.length > 0)
+    || rowView !== null;
 
   // Rendered once and placed into either layout below. Both branches used to
   // carry their own full copy of this tree.
@@ -1728,8 +1831,9 @@ export default function App() {
       files={batchFiles}
       currentIndex={currentFileIndex}
       outcomes={outcomes}
+      viewedIndex={rowView?.index ?? null}
       showClear={!hasPreview && !pdfLoading}
-      onSelect={handleSelectBatchFile}
+      onSelect={handleSelectRow}
       onClear={handleRemoveImage}
     />
   ) : isSetup && !hasPreview ? (
@@ -1814,17 +1918,35 @@ export default function App() {
 
       <div className="main-panel">
         {showLiveOutput ? (
-          <div className="main-panel__split">
+          // D12: the processing split is resizable — a focusable separator
+          // between the content and the panel (pointer drag + Arrow keys,
+          // clamped in utils/splitWidth, remembered in localStorage). It
+          // disappears when CSS stacks the pair below 56.25rem, where a
+          // horizontal drag means nothing.
+          <div className="main-panel__split" ref={attachSplitContainer}>
             <div className="main-panel__content">{mainContent}</div>
+            {!splitStacked && <div className="live-output-panel__resize" {...splitHandleProps} />}
             <LiveOutputPanel
-              currentFile={batchFiles[currentFileIndex]?.filename ?? (currentFilename ?? 'document')}
-              currentFileIndex={currentFileIndex}
-              totalFiles={validFileCount}
-              convertingPage={convertingPage}
-              isAudio={isAudio}
-              output={liveOutput}
-              isComplete={batchStatus === 'done'}
-              awaitingFirstDelta={awaitingFirstDelta}
+              setPanelEl={attachSplitPanel}
+              widthPx={splitStacked ? null : splitPanelWidth}
+              viewId={rowView ? `row-${rowView.index}` : 'run'}
+              currentFile={rowView ? rowView.filename : (batchFiles[currentFileIndex]?.filename ?? (currentFilename ?? 'document'))}
+              currentFileIndex={rowView ? rowView.index : currentFileIndex}
+              // totalFiles 0 = the panel's "single document" label branch —
+              // a row view shows ONE converted file, not the batch.
+              totalFiles={rowView ? 0 : validFileCount}
+              convertingPage={rowView ? null : convertingPage}
+              isAudio={rowView ? false : isAudio}
+              output={rowView ? rowView.text : liveOutput}
+              isComplete={rowView ? true : batchStatus === 'done'}
+              awaitingFirstDelta={rowView ? false : awaitingFirstDelta}
+              isRunning={rowView ? false : isRunning}
+              runId={runId}
+              audioSplit={rowView ? null : audioSplit}
+              // Run view: the focused/selected row's written file (null until
+              // a job has written anything — no button during streaming).
+              outputPath={rowView ? rowView.outputPath : (outcomes[currentFileIndex]?.outputPath ?? null)}
+              onShowInFolder={handleShowInFolder}
             />
           </div>
         ) : (
@@ -1839,8 +1961,6 @@ export default function App() {
         configured={configured}
         convertingPage={convertingPage}
         isAudio={isAudio}
-        audioSplit={audioSplit}
-        runId={runId}
         batchStatus={batchStatus}
         totalFiles={validFileCount}
         filesConverted={totals.converted}

@@ -347,20 +347,10 @@ body {
   color: var(--text-faint);
 }
 
-/* Batch summary counts (converted / skipped / failed). Colours live here,
-   not inline in StatusBar.tsx, per the dark-theme skill's no-inline-styles
-   rule. */
-.status-bar__summary-item--converted {
-  color: var(--success);
-}
-
-.status-bar__summary-item--skipped {
-  color: var(--warning);
-}
-
-.status-bar__summary-item--failed {
-  color: var(--error);
-}
+/* D12 retired the .status-bar__summary-item--{converted,skipped,failed}
+   pills: the counts are plain text of the status line (runSummary's shared
+   wording, mirrored by the completion toast) and the right side is ONE
+   summary chip — model · tokens · est. cost, on .status-bar__model above. */
 
 .status-bar__actions {
   display: flex;
@@ -978,6 +968,24 @@ body {
   border-color: var(--accent);
 }
 
+/* D12: a converted row (written .md) doubles as "open this output in the
+   live panel" — App's handleSelectRow. Token-only treatment: a hair of
+   accent in the existing hover fill when openable, and a slightly deeper
+   tint on the row whose output is currently up (the aria-pressed twin).
+   Deliberately NOT the converted green border again (that states the
+   outcome, not the click target) and no glyph — D17 owns icon work. */
+.batch-file--viewable {
+  cursor: pointer;
+}
+
+.batch-file--viewable:hover {
+  background-color: color-mix(in srgb, var(--accent) 8%, var(--bg-sunken));
+}
+
+.batch-file--viewing {
+  background-color: color-mix(in srgb, var(--accent) 14%, var(--bg-sunken));
+}
+
 .batch-file__badge {
   flex-shrink: 0;
   margin-right: var(--space-2);
@@ -1106,7 +1114,54 @@ body {
   display: flex;
   height: 100%;
   overflow: hidden;
-  gap: var(--space-4);
+  /* D12: the drag handle column (below) IS the side-by-side gap, so
+     column-gap drops to 0; row-gap stays for the stacked tier, where the
+     handle is hidden and nothing else separates the two panels. */
+  gap: var(--space-4) 0;
+}
+
+/* D12 resizable-split handle (role="separator" — pointer drag + Arrow keys
+   via useResizablePanel). A --space-4 column whose visible rail and widened
+   hit strip live on pseudo-elements, so the pointer target is bigger than
+   the layout column without stealing space from either side. Hidden below
+   the stacking breakpoint (media block at the bottom of this file AND the
+   hook's matchMedia gate, belt and braces — an inline width would beat the
+   media query, which is why the hook passes null there). */
+.live-output-panel__resize {
+  position: relative;
+  flex: 0 0 var(--space-4);
+  align-self: stretch;
+  cursor: col-resize;
+  /* Pointer drags must not scroll/cancel on touch hosts. */
+  touch-action: none;
+  background: none;
+  border: none;
+}
+
+/* Invisible hit-area expander (±8px each side). */
+.live-output-panel__resize::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline: calc(var(--space-2) * -1);
+}
+
+/* The visible rail: a 3px pill down the middle, tinted on hover/focus. */
+.live-output-panel__resize::after {
+  content: '';
+  position: absolute;
+  inset-block: var(--space-4);
+  inset-inline: 50%;
+  width: 3px;
+  transform: translateX(-50%);
+  border-radius: var(--radius-full);
+  background-color: var(--surface);
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+
+.live-output-panel__resize:hover::after,
+.live-output-panel__resize:focus-visible::after {
+  background-color: var(--accent);
 }
 
 .main-panel__content {
@@ -1138,6 +1193,14 @@ body {
 }
 
 .live-output-panel__info {
+  /* D12 header fix: the info area gets the FULL leftover header width
+     (flex:1 + min-width:0 — a flex item's auto minimum is its content size,
+     which is what used to collapse the filename to "i…" once the actions
+     side took its share), and the filename is the only shrinkable child:
+     it shows the basename up to the available width and ellipsizes past it
+     (the span carries title= for the full name). */
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -1149,6 +1212,7 @@ body {
   font-weight: var(--weight-semibold);
   color: var(--accent);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .live-output-panel__filename {
@@ -1157,16 +1221,21 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 11.25rem;
+  /* No fixed max-width since D12 — the header's flex layout decides how
+     much of the name fits, in both the side-by-side and stacked tiers. */
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .live-output-panel__page {
   font-size: var(--text-sm);
   color: var(--warning);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
-.live-output-panel__copy {
+.live-output-panel__copy,
+.live-output-panel__reveal {
   font-size: var(--text-sm);
   padding: 0.35rem var(--space-3);
   flex-shrink: 0;
@@ -1192,6 +1261,35 @@ body {
   height: 100%;
   background-color: var(--accent);
   transition: width var(--motion-slow) var(--ease-standard);
+}
+
+/* D12 run telemetry — the ffmpeg split line and the elapsed clock moved in
+   from the status bar to sit right under the progress bar they belong to.
+   Only rendered while a run is in flight; muted --text-xs so it reads as
+   instrumentation, not content. */
+.live-output-panel__status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-4);
+  border-bottom: 1px solid var(--surface);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+/* Long 'Splitting recording — 04:12 / 3:36:07' yields the tail to the clock. */
+.live-output-panel__split {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.live-output-panel__elapsed {
+  flex-shrink: 0;
+  margin-inline-start: auto;
 }
 
 /* Own borderless skin (PLAN.md D5): the old element-level textarea rule also
@@ -1223,12 +1321,12 @@ body {
 }
 
 @media (max-width: 75rem) {
+  /* Untouched-default panel width for narrower windows; a D12 drag applies
+     an inline width that intentionally beats this. The filename needs no
+     override any more — the D12 flex treatment sizes it to whatever the
+     header has. */
   .live-output-panel {
     width: 21.25rem;
-  }
-
-  .live-output-panel__filename {
-    max-width: 7.5rem;
   }
 }
 
@@ -1237,6 +1335,13 @@ body {
 @media (max-width: 56.25rem) {
   .main-panel__split {
     flex-direction: column;
+  }
+
+  /* A horizontal drag means nothing in a vertical stack — the hook's
+     useSyncExternalStore matchMedia gate drops the element from the tree;
+     this keeps the CSS self-consistent through any resize race. */
+  .live-output-panel__resize {
+    display: none;
   }
 
   .live-output-panel {

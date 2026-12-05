@@ -78,6 +78,12 @@ const electronAPI: ElectronAPI = {
     return ipcRenderer.invoke('open-folder', path);
   },
 
+  // D12: reveal a converted file in the OS file manager (electron/ipc/files.ts
+  // owns the handler). Resolves silently when nothing exists at the path.
+  showInFolder: async (path: string): Promise<void> => {
+    return ipcRenderer.invoke('show-in-folder', path);
+  },
+
   openDirectoryDialog: async (): Promise<string | null> => {
     return ipcRenderer.invoke('open-directory-dialog');
   },

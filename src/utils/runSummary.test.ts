@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatWallClock, runTotalsText, watchRunText } from './runSummary';
+import { formatClock, formatWallClock, runTotalsText, watchRunText } from './runSummary';
 
 describe('runTotalsText', () => {
   it('joins the non-zero parts in converted/skipped/failed order', () => {
@@ -37,8 +37,29 @@ describe('formatWallClock', () => {
   });
 
   it('drops seconds — the stamp is a time of day, not a duration', () => {
-    // formatClock (StatusBar) would render this as "14:32:00"; the two
-    // formatters coexist on purpose (see runSummary.ts).
+    // formatClock (same module, below) would render this as "14:32:00"; the
+    // two formatters coexist on purpose (see runSummary.ts).
     expect(formatWallClock(new Date(2026, 11, 5, 14, 32, 0).getTime())).toBe('14:32');
+  });
+});
+
+describe('formatClock', () => {
+  // D12: lived in StatusBar until the elapsed clock and the split line moved
+  // into the live output panel; pinned now that it is in-module.
+  it('pads sub-hour durations mm:ss', () => {
+    expect(formatClock(0)).toBe('00:00');
+    expect(formatClock(42)).toBe('00:42');
+    expect(formatClock(252)).toBe('04:12');
+    expect(formatClock(3599)).toBe('59:59');
+  });
+
+  it('switches to h:mm:ss past an hour', () => {
+    expect(formatClock(3600)).toBe('1:00:00');
+    expect(formatClock(12967)).toBe('3:36:07');
+  });
+
+  it('floors and clamps negatives to zero', () => {
+    expect(formatClock(42.9)).toBe('00:42');
+    expect(formatClock(-5)).toBe('00:00');
   });
 });

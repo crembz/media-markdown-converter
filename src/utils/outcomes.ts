@@ -18,6 +18,45 @@ export interface JobOutcome {
    *  converted (the counters' semantics from before R2), but the row says
    *  so instead of claiming a complete conversion. */
   partial?: boolean;
+  /** Absolute path of the `.md` this job wrote — set on the success write
+   *  AND the abort-salvage write alike (D12: drives "Show in folder" and
+   *  marks a row as opening its output on click). Absent = nothing was
+   *  written (pending/running/skipped/failed). */
+  outputPath?: string;
+  /**
+   * The final markdown text — frontmatter included, byte-for-byte what was
+   * written — so clicking a converted row shows it without touching disk
+   * (D12). Stored on success AND abort-salvage alike, capped through
+   * `storeFinalText`: over the cap it stays undefined while `outputPath`
+   * survives, and the row-click view says so.
+   */
+  finalText?: string;
+}
+
+/**
+ * D12 memory guard: `finalText` keeps EVERY converted document's text alive
+ * in renderer RAM for as long as the batch view is up (the outcome list is
+ * only cleared when new input loads). A typical batch is a handful of OCR'd
+ * notes — small. The outlier is a long-audio run: a 3-hour transcription is
+ * comfortably past a megabyte of text PER FILE, and nothing else in the app
+ * has any use for holding it. So texts above this cap are not stored; the
+ * row still clicks (its `outputPath` works for "Show in folder") and the
+ * panel shows `FINAL_TEXT_OVERFLOW_NOTICE` instead of the text.
+ */
+export const MAX_FINAL_TEXT_BYTES = 256 * 1024;
+
+/** What the live panel shows when a clicked row's output exceeded the cap. */
+export const FINAL_TEXT_OVERFLOW_NOTICE =
+  'Output too large to preview — use "Show in folder" to open the file.';
+
+/**
+ * The `finalText` value to store for a written document: the text itself
+ * within the cap, undefined above it. UTF-8 BYTES, not characters — the cap
+ * is about RAM held per batch, and multi-byte documents are the ones that
+ * get big.
+ */
+export function storeFinalText(text: string): string | undefined {
+  return new TextEncoder().encode(text).length > MAX_FINAL_TEXT_BYTES ? undefined : text;
 }
 
 /** What a mark call may change; spread over the existing entry. */

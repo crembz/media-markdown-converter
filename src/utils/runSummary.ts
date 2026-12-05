@@ -1,9 +1,10 @@
 /**
- * Run-level summary wording (PLAN.md D10) — one home for the text and the
- * data shape the three feedback surfaces share: the completion toast, the
- * watch-run desktop notification, and the status bar's persistent
- * "last auto-run" line. Pure: no React, no IPC; runSummary.test.ts pins the
- * strings.
+ * Run-level and panel summary wording (PLAN.md D10) — one home for the text
+ * and the data shape the feedback surfaces share: the completion toast, the
+ * watch-run desktop notification, the status bar's persistent "last auto-run"
+ * line, and (since D12) the live panel's run telemetry — the elapsed clock
+ * and the ffmpeg split line. Pure: no React, no IPC; runSummary.test.ts pins
+ * the strings.
  */
 import type { OutcomeTotals } from './outcomes';
 
@@ -33,16 +34,33 @@ export function watchRunText(converted: number, failed: number): string {
 
 /**
  * 24-hour wall-clock stamp for the last-auto-run line: "14:32" in the
- * machine's local timezone. NOT a fork of StatusBar's formatClock, which
- * formats DURATIONS (always pads seconds; shows hours only past one — fed
- * wall-clock seconds it would render "14:32:00"); the two coexist on
- * purpose, and formatClock stays exported for the elapsed/split lines.
+ * machine's local timezone. NOT a fork of formatClock below, which formats
+ * DURATIONS (always pads seconds; shows hours only past one — fed wall-clock
+ * seconds it would render "14:32:00"); the two coexist on purpose.
  */
 export function formatWallClock(timestamp: number): string {
   const date = new Date(timestamp);
   const hours = String(date.getHours()).padStart(2, '0');
   const minutes = String(date.getMinutes()).padStart(2, '0');
   return `${hours}:${minutes}`;
+}
+
+/**
+ * Audio-seconds → clock text: '04:12', or '3:36:00' past an hour (long
+ * recordings push both the split counter and the elapsed timer over 60m).
+ * Shared by the live panel's split line and its elapsed clock so the two
+ * never drift in format — the app's ONE duration-clock formatter (the
+ * last-auto-run line's wall-clock stamp is a DIFFERENT format: HH:MM, no
+ * seconds; see formatWallClock). Lived in StatusBar until D12 moved both
+ * consumers into the live output panel; the panel imports it from here.
+ */
+export function formatClock(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = String(s % 60).padStart(2, '0');
+  const mm = String(m).padStart(2, '0');
+  return h > 0 ? `${h}:${mm}:${sec}` : `${mm}:${sec}`;
 }
 
 /**
