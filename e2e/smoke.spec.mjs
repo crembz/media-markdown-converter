@@ -18,6 +18,9 @@ import { MOCK_MODEL, MOCK_TEXT, MOCK_USAGE, startMockLlmServer } from './mock-ll
 const require = createRequire(import.meta.url);
 // The electron package's main export is the path to the built binary.
 const electronExecutable = require('electron');
+// B6 (PLAN.md decision point 7): axe-core is injected from the bundled
+// node_modules file — fully offline, no CDN.
+const axeScriptPath = require.resolve('axe-core/axe.min.js');
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -29,6 +32,103 @@ const PNG_1X1 = Buffer.from(
 );
 
 const state = { mock: null, app: null, tmp: null, outPath: null };
+
+// ── B6 automated accessibility scan (PLAN.md decision point 7) ─────────────
+// axe-core scans every stable state this spec reaches: landing, the conflict
+// dialog, the done state, and the Settings dialog. The engine comes from the
+// bundled node_modules file (no CDN); it is injected once per app launch and
+// each scan fires only AFTER that state's existing waits have resolved, so a
+// scan never races the app mid-render.
+//
+// Rule exclusions are ONLY allowed as a per-state, per-rule `exclude` with a
+// WHY comment at the scan call site — never a blanket skip. As of writing
+// every state passes with NO exclusions.
+const AXE_GATE_IMPACTS = ['serious', 'critical'];
+let axeInjected = false;
+
+async function injectAxe(window) {
+  if (axeInjected) return;
+  try {
+    // Preferred path: a plain <script src="file:///…/axe.min.js">. The app's
+    // production CSP is `script-src 'self'`, and for a file: document 'self'
+    // matches every file: URL (CSP's file-scheme allowance), so the tag loads.
+    await window.addScriptTag({ path: axeScriptPath });
+    await window.waitForFunction(() => typeof window.axe === 'object', null, { timeout: 10_000 });
+  } catch {
+    // Fallback for a CSP that would refuse the tag: hand the source through
+    // page.evaluate (Playwright's own evaluation channel is not subject to
+    // the page CSP) and eval it in the page.
+    await window.evaluate((src) => { window.eval(src); }, readFileSync(axeScriptPath, 'utf-8'));
+    await window.waitForFunction(() => typeof window.axe === 'object', null, { timeout: 10_000 });
+  }
+  axeInjected = true;
+}
+
+async function expectAccessible(window, stateName, options = {}) {
+  await injectAxe(window);
+  // Stability gate before measuring: the app fades three things in on
+  // appearance — toast cards (toasts-enter) and both native dialogs
+  // (styles.modal.css @starting-style opacity transition). axe folds element
+  // opacity into the colour blend, so scanning any of them mid-fade measures
+  // a screenshot frame, not the resting design — a mid-fade toast read as
+  // [serious] color-contrast on .toasts__text in the first measured run
+  // (2026-12-05). Wait for every opacity-animated surface that is currently
+  // present to reach full opacity before axe runs.
+  await window.waitForFunction(
+    () => {
+      const fading = [
+        ...document.querySelectorAll('.toasts__card'),
+        ...document.querySelectorAll('dialog[open]'),
+      ];
+      return fading.every((el) => getComputedStyle(el).opacity === '1');
+    },
+    null,
+    { timeout: 10_000 },
+  );
+  const started = Date.now();
+  // Everything below the evaluate line runs in the PAGE — nothing from this
+  // module's scope may be referenced there, hence the serialisable args.
+  const { violations, advisory } = await window.evaluate(async ([opts, gateImpacts]) => {
+    // iframes: false — the app has none; this keeps the scan in-document and
+    // off the frame-message machinery. resultTypes: violations is the gate,
+    // incomplete is logged for the record only.
+    const results = await window.axe.run(document, {
+      resultTypes: ['violations', 'incomplete'],
+      iframes: false,
+      ...opts,
+    });
+    const shape = (v) => ({
+      id: v.id,
+      impact: v.impact ?? 'unknown',
+      help: v.help,
+      selectors: v.nodes.map((n) => n.target.join(' ')).slice(0, 4),
+    });
+    // A rule's per-node impacts can differ; a rule joins the GATE when ANY
+    // node reaches serious/critical, and then reports those nodes' selectors.
+    const hitsGate = (v) => (v.nodes ?? []).some((n) => gateImpacts.includes(n.impact));
+    const gated = results.violations.filter(hitsGate);
+    const rest = [
+      ...results.violations.filter((v) => !hitsGate(v)),
+      ...results.incomplete.map((v) => ({ ...v, impact: 'incomplete' })),
+    ];
+    return {
+      violations: gated.map((v) => ({
+        ...shape(v),
+        selectors: v.nodes.filter((n) => gateImpacts.includes(n.impact)).map((n) => n.target.join(' ')).slice(0, 4),
+      })),
+      advisory: [...new Set(rest.map((v) => `${v.id}:${v.impact}`))],
+    };
+  }, [options, AXE_GATE_IMPACTS]);
+  const lines = violations.map((v) => `  · [${v.impact}] ${v.id} — ${v.help} @ ${v.selectors.join(' | ')}`);
+  expect(
+    violations,
+    `axe-core found ${violations.length} serious/critical violation(s) in the ${stateName} state:\n${lines.join('\n')}`,
+  ).toEqual([]);
+  console.log(
+    `[e2e][axe] ${stateName}: 0 serious/critical violations (${Date.now() - started}ms)` +
+      (advisory.length ? ` · sub-gate/incomplete: ${advisory.join(', ')}` : ''),
+  );
+}
 
 test.beforeAll(async () => {
   state.mock = await startMockLlmServer();
@@ -108,11 +208,28 @@ test('open-with png → Convert → mock markdown written to output folder', asy
   const convertButton = window.getByRole('button', { name: 'Convert', exact: true });
   await expect(convertButton).toBeEnabled();
 
-  // 3. Convert → streamed SSE → written .md. Poll on the file CONTENT
-  // (not just existence — exclusive writes open-then-fill, so existence
-  // alone can race an empty file) with the 30s cap the spec allows.
+  // B6 axe scan #1 — LANDING: batch list merged, seeded config live, command
+  // bar + status bar settled. All three waits above have resolved.
+  await expectAccessible(window, 'landing');
+
+  // 3. Pre-seed shot.md in the output folder so the run hits the conflict
+  //    sweep — that makes the conflict dialog (a D3 native-modal state the
+  //    app only reaches on a clash) reachable for the B6 scan below.
+  //    Convert → conflict dialog → Overwrite → streamed SSE → written .md.
+  //    Poll on the file CONTENT (not just existence — exclusive writes
+  //    open-then-fill, so existence alone can race an empty file) with the
+  //    30s cap the spec allows.
   const convertStart = Date.now();
+  writeFileSync(state.outPath, 'stale pre-seed');
   await convertButton.click();
+
+  // B6 axe scan #2 — CONFLICT DIALOG: wait on the same dialog the strategy
+  // buttons live in; it is a native <dialog>, open and settled.
+  const conflictDialog = window.getByRole('dialog', { name: 'Existing files found' });
+  await expect(conflictDialog).toBeVisible();
+  await expectAccessible(window, 'conflict dialog');
+  await conflictDialog.getByRole('button', { name: 'Overwrite existing' }).click();
+
   await expect
     .poll(() => (existsSync(state.outPath) ? readFileSync(state.outPath, 'utf-8') : null), {
       timeout: 30_000,
@@ -125,6 +242,10 @@ test('open-with png → Convert → mock markdown written to output folder', asy
   // stream's include_usage chunk.
   await expect(window.locator('.batch-file__badge--converted')).toBeVisible();
   await expect(window.locator('.status-bar__usage').first()).toContainText(String(MOCK_USAGE.total_tokens));
+
+  // B6 axe scan #3 — DONE: the summary state (badges, usage line, live panel
+  // auto-switched to Preview per decision 5). Above waits pin it settled.
+  await expectAccessible(window, 'done');
 
   // 5. D3 acceptance: Settings opens as a real native modal dialog. The
   // platform put focus inside the <dialog>, and the background (window
@@ -140,6 +261,11 @@ test('open-with png → Convert → mock markdown written to output folder', asy
   await expect
     .poll(focusInsideDialog, { message: 'document.activeElement never moved inside the dialog' })
     .toBe(true);
+
+  // B6 axe scan #4 — SETTINGS DIALOG: the full config form open as a native
+  // modal with focus inside. This is the densest form state (dozens of inputs
+  // / selects / labels), so it is the most valuable scan.
+  await expectAccessible(window, 'Settings dialog');
 
   // 30 tabs is more than the Settings form's focusable count, so the sweep
   // covers the wrap-around; every single press must land inside the dialog.

@@ -1304,6 +1304,12 @@ body {
   border-radius: var(--radius-md);
   border: 1px solid var(--surface);
   overflow: hidden;
+  /* B6 follow-up: the header wrap point (below) is a CONTAINER query on the
+     panel's own inline size, not the viewport — the D12 resize handle changes
+     the panel width independently of the window, so only a container query
+     tracks it. inline-size containment is safe here: the panel width is set
+     by `width`/inline style, never by its content. */
+  container: livepanel / inline-size;
 }
 
 .live-output-panel__header {
@@ -1443,6 +1449,40 @@ body {
   cursor: default;
 }
 
+/* B6 measured defect (D17-probe DOM dump, 2026-12-05): at the harness-default
+   340px panel the actions group — toggle + Show in folder + Copy, ≈293px —
+   starved .live-output-panel__info to 13px: the "6 files converted" label
+   clipped to "6", the filename to 0px. Wrap point maths: actions ≈293 + the
+   widest label ("999 files converted", ≈150px at --text-sm) + the 32px header
+   padding ≈ 475px, so BELOW 30rem of panel width actions and label genuinely
+   cannot coexist — that's the container threshold. Above it the one-line
+   layout (filename truncating into the leftover width) is untouched.
+   The one deliberate imperfection: during a run the reveal button is absent
+   (actions ≈165px) so a 400px panel could still fit one line — it wraps
+   anyway; a uniform wrap point beats per-state arithmetic, and two lines read
+   fine. */
+@container livepanel (max-width: 30rem) {
+  .live-output-panel__header {
+    flex-wrap: wrap;
+    row-gap: var(--space-2);
+  }
+
+  /* The forcing mechanism: a 100% flex-basis item always starts its own line
+     in a wrap container, so the label — nowrap + flex-shrink:0 — gets the
+     full width by construction (the "6" clip can't recur) and the filename
+     takes everything left of it, ellipsizing past that (title= carries the
+     full name). */
+  .live-output-panel__info {
+    flex-basis: 100%;
+  }
+
+  /* Second line: keep the buttons flush RIGHT, where Copy/Show-in-folder sat
+     in the one-line layout, so they never jump sideways. */
+  .live-output-panel__actions {
+    margin-inline-start: auto;
+  }
+}
+
 @media (max-width: 75rem) {
   /* Untouched-default panel width for narrower windows; a D12 drag applies
      an inline width that intentionally beats this. The filename needs no
@@ -1535,13 +1575,17 @@ body {
   gap: var(--space-2);
 }
 
-/* D14: "Required" is an informational label, not an error — it sits in the
-   muted label colour on a neutral tint. Real validation errors have their
-   own .error line below the field. */
+/* D14: "Required" is an informational label, not an error — it sits as a
+   neutral pill on a muted tint. Real validation errors have their own
+   .error line below the field. B6 (axe-core e2e scan) measured D14's
+   original --text-muted text on the 14% muted tint at ~4.3:1 in LIGHT —
+   under the 4.5:1 floor for --text-xs. The smallest step that clears it:
+   --text on the same tint (≈5.5:1 light, ≈9.4:1 dark), computed against
+   the dialog's --chrome ground; the pill tint keeps it reading secondary. */
 .required-badge {
   font-size: var(--text-xs);
   background: color-mix(in srgb, var(--text-muted) 14%, transparent);
-  color: var(--text-muted);
+  color: var(--text);
   padding: 1px var(--space-2);
   border-radius: var(--radius-sm);
   font-weight: var(--weight-semibold);

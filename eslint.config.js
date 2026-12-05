@@ -26,11 +26,14 @@ export default tseslint.config(
       // Surfaced as warnings: the existing dependency arrays are deliberate in
       // places (refs read at call time), so this is guidance, not a gate.
       'react-hooks/exhaustive-deps': 'warn',
-      // Two components sync props into local state on mount (ConfigPanel
-      // seeding its form from the saved config, ImagePreview resetting zoom
-      // when the image changes). Both are the prop-to-state pattern the rule
-      // warns about; rewriting them around `key` remounts is a behavioural
-      // change, so this stays advisory until that is done deliberately.
+      // Surfaced as warning: one component still syncs props into local state
+      // on mount (ConfigPanel seeding its form from the saved config) — the
+      // prop-to-state pattern the rule warns about. The second documented
+      // site (ImagePreview resetting zoom on image change) went away with the
+      // D6 zoom refactor, so the known floor is exactly ONE warning (PLAN.md
+      // Stage-2 landing note). Rewriting ConfigPanel's seed around a `key`
+      // remount is a behavioural change, so this stays advisory until that is
+      // done deliberately.
       'react-hooks/set-state-in-effect': 'warn',
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
       '@typescript-eslint/no-explicit-any': 'warn',
