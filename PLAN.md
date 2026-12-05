@@ -41,7 +41,7 @@ Chromium 156. All line references below were verified against this commit.
 
 **Wave D Stages 1–2 shipped 2026-12-05** (D0–D5, D19, D6–D8; D9 parked
 pending real-desktop hand checks) — see the [Shipped index](#shipped-index).
-**Stage 3 (D10–D16) is the current open work.**
+**Wave D is COMPLETE for stages 1–4** (D0–D8, D10–D19 shipped 2026-12-05; B6 landed with them). Open tails: **D9 parked** pending D8's real-Windows/Linux hand checks (checklist in `.opencode/tmp/electron-d8.md`), and the AGENTS.md Stage-3 sync bullet waits on explicit owner approval.
 
 **Why this order.** Accessibility comes first because the fixes are small, the
 gap is the largest, and every later lane adds UI that must meet the same bar.
@@ -180,7 +180,66 @@ Pre-flight: commit the uncommitted D19 + PLAN consolidation (it changes
 
 *(D6, D7 and D8 lane specs moved to the Shipped index.)*
 
-#### Stage 3 — Layout and flow
+#### Stages 3 & 4 — shipped 2026-12-05 (specs moved to the [Shipped index](#shipped-index))
+
+#### Decision points — settled 2026-12-05
+
+All seven were put to the owner and decided. They are requirements now, not
+open questions; the `Decision point N` markers in the lanes resolve here.
+
+1. **Conflict dialog default (D3).** "Rename & process" is the primary action;
+   "Overwrite existing" is styled destructive.
+2. **Default appearance (D7).** Follow the system by default; the Appearance
+   setting (System/Light/Dark) is the opt-out.
+3. **Caption buttons (D8).** Adopt the OS-drawn overlay on Windows and Linux
+   after the spike, with the custom buttons kept as fallback.
+4. **Convert button location (D11).** Command bar above the content; Abort
+   takes its place during a run.
+5. **Live panel after a run (D12).** Auto-switch Raw → Preview on completion.
+   Copy keeps always copying raw text.
+6. **Application menu on Windows and Linux (D4).** Remove it
+   (`Menu.setApplicationMenu(null)`); macOS keeps its default menu for Edit roles.
+7. **Automated accessibility scan (B6).** Yes — axe-core joins the e2e smoke
+   test once D2 and D3 have landed.
+
+### Carried-over backlog (not part of Wave D)
+
+- **B1 · Concurrency setting.** `concurrencyFor()` in
+  `src/services/providerDefaults.ts` is a constant with no Settings UI.
+- **B2 · Watch-mode reporting.** Tracked in D10 and D12.
+- **B3 · Price table.** `PRICES_USD_PER_MTOK` is maintained by hand. Fetching
+  per-model prices from OpenRouter is optional.
+- **B4 · e2e coverage.** Paste, watch auto-run and frontmatter are unit-tested
+  but not in the smoke spec. The headless half landed with D0 (`1168669`) —
+  the smoke spec and `ui:shots` both run with no display.
+- **B5 · Mistral OCR with an empty response.** On record as a hard failure.
+  Revisit only if it is reported.
+- **B6 · Automated accessibility scan.** ✅ done 2026-12-05 (`84c81e2`) — axe-core runs 4 scans in the smoke spec, zero serious/critical violations, zero exclusions.
+
+---
+
+## Shipped index
+
+Lane IDs are listed in plan order. "Where" is the commit that landed the lane.
+
+### Wave D Stage 3+4 — 2026-12-05 (layout, flow, polish — opencode lanes, default model)
+
+| ID | What shipped | Where |
+|---|---|---|
+| D10 | Toast region, live-panel waiting line, `notify` contract + watch-run desktop notifications, last-auto-run line | `8027bf7` |
+| D11 | `loadConfig` source reporting, first-run SetupState, CommandBar (Convert⇄Abort⇄Retry) | `8225edd` |
+| D12 | Summary chip, live-panel telemetry row, resizable split (localStorage), auto Raw→Preview, `show-in-folder` + clickable rows w/ capped finalText | `c4c80af` |
+| D13 | Window-level drop + DropOverlay (single-ingestion measured; dropzone `preventDropOnDocument:false`), batch add/remove/icons/progress | `6a9be16` |
+| D14 | Settings rail ≥640px + five section components + sticky footer, merged Connect action, 24px checkboxes; DEV-probe caught 2 real bugs pre-land | `f1bc5c7` |
+| D15 | Icon toolbar + Ctrl-wheel zoom rule, AudioCard replacing native `<audio controls>` | `3c39f69` |
+| D16 | Sentence case, single `…`, audio-aware copy, shortened dropzone | `993681d` |
+| D17 | Four-role depth model (dialogs equalized on elevation), line-icon status badges, standard scrollbars (`scrollbar-width` does NOT inherit), motion tokens | `c4d4c84` |
+| B6 | axe-core in the smoke spec (4 states, 0 serious/critical, 0 exclusions; fixed required-badge contrast + toast-fade scan race) + live-panel header wrap fix (container query) | `84c81e2` |
+| D18 | ARCHITECTURE/agents/skills sync | `6d091ad` |
+
+Gate at landing: tsc clean · 486 tests (+127 over Stage 2's floor) · 0 lint errors / 1 warning · vite + CLI builds · e2e smoke with axe green · `ui:shots` reviewed (one real defect caught visually — the header "61" starvation, fixed in B6; one contrast violation fixed token-level). Model: `radiance/qwen4-35b-a3b` flaked twice, then opencode's configured default `radiance/flashnext-uncensored` for the rest (PLAN Stage-3 note).
+
+### Stages 3+4 original lane specs (moved from Open work)
 
 **Execution plan (2026-12-05).** Same pipeline as Stage 2: serial `opencode run
 --auto` (no thinking). Model: `radiance/qwen4-35b-a3b` from D10 until it
@@ -244,7 +303,7 @@ New per-lane floors: test count only grows; lint floor is now **1** warning.
   and let a converted row be clicked to show its output. Store the final text
   on `JobOutcome`.
 
-##### D13 · Drop anywhere and queue management — M (frontend)
+##### D13 · Drop anywhere and queue management — M (frontend) — ✅ done 2026-12-05 (`6a9be16`)
 - Drag-and-drop only works on the empty-state dropzone. Once a preview or the
   batch list is showing there is no drop target (`src/App.tsx:1256-1282`), so
   files cannot be added to an existing batch.
@@ -255,7 +314,7 @@ New per-lane floors: test count only grows; lint floor is now **1** warning.
 - Batch list: add an "Add files" button, a per-row remove control, file-type
   icons and a progress line on the running row.
 
-##### D14 · Settings restructure — L (frontend)
+##### D14 · Settings restructure — L (frontend) — ✅ done 2026-12-05 (`f1bc5c7`)
 - Today Settings is a 420 px column (`src/styles.css:1027`) with five sections,
   and Cancel and Save sit below the fold. Widen it to at least 640 px with a
   category rail (Documents, Audio, Output, Frontmatter, Updates) and a sticky
@@ -269,7 +328,7 @@ New per-lane floors: test count only grows; lint floor is now **1** warning.
   keeping the invariants: one re-seed effect, the audio hook never unmounted,
   the save payload spreading the loaded config first, and the lint floor.
 
-##### D15 · Preview toolbars and the audio card — M (frontend)
+##### D15 · Preview toolbars and the audio card — M (frontend) — ✅ done 2026-12-05 (`3c39f69`)
 - Image and PDF toolbar (`src/components/ImagePreview.tsx:148-177`): icon
   buttons with tooltips, and zoom buttons. Wheel zoom is invisible until used
   and it blocks scrolling (`:54-61`). A thumbnail rail for multi-page PDFs is
@@ -278,7 +337,7 @@ New per-lane floors: test count only grows; lint floor is now **1** warning.
   inline width style) with a styled card: filename, duration, size and custom
   controls.
 
-##### D16 · Microcopy pass — S (frontend)
+##### D16 · Microcopy pass — S (frontend) — ✅ done 2026-12-05 (`993681d`)
 - Use sentence case everywhere: "Open output folder", "Stop watching",
   "Browse files", "Test connection", "Fetch models", "Reset zoom".
 - Make status lines mention audio, and use one ellipsis character ("Fetching..."
@@ -286,9 +345,9 @@ New per-lane floors: test count only grows; lint floor is now **1** warning.
 - Shorten the dropzone: a short headline, with the formats as secondary text.
 - Run this last in Stage 3, because it touches strings in every component.
 
-#### Stage 4 — Visual polish
+#### Stage 4 — Visual polish (specs)
 
-##### D17 · Depth, surfaces and motion — M (frontend) — after D5 and D7
+##### D17 · Depth, surfaces and motion — M (frontend) — after D5 and D7 — ✅ done 2026-12-05 (`c4d4c84`)
 - Adopt one depth model: base, sunken well, raised card, chrome. Apply it to the
   title bar, the status bar, the panels and both dialogs. Today the conflict
   dialog has a border and Settings does not, and the modal paints a gradient
@@ -302,7 +361,7 @@ New per-lane floors: test count only grows; lint floor is now **1** warning.
   style. Converted rows lose their green border in favour of the icon colour.
 - Move every transition onto the motion tokens.
 
-##### D18 · Docs and skills sync — S (docs) — last
+##### D18 · Docs and skills sync — S (docs) — last — ✅ done 2026-12-05 (`6d091ad`; AGENTS.md bullets pending owner approval)
 - Update `.opencode/skills/dark-theme` (tokens, light theme),
   `.opencode/skills/component-scaffold` (primitives, dialog, keyboard) and
   `.opencode/skills/config-extension`, which is stale (a carried-over TODO
@@ -316,46 +375,6 @@ independent of each other and D9 follows them. Stage 3 starts after D5 and D6:
 D10 and D11 run first, then D12, then D13, D14 and D15 in parallel (they own
 different components), and D16 last. Stage 4 runs after that, with D18 last of
 all.
-
-#### Decision points — settled 2026-12-05
-
-All seven were put to the owner and decided. They are requirements now, not
-open questions; the `Decision point N` markers in the lanes resolve here.
-
-1. **Conflict dialog default (D3).** "Rename & process" is the primary action;
-   "Overwrite existing" is styled destructive.
-2. **Default appearance (D7).** Follow the system by default; the Appearance
-   setting (System/Light/Dark) is the opt-out.
-3. **Caption buttons (D8).** Adopt the OS-drawn overlay on Windows and Linux
-   after the spike, with the custom buttons kept as fallback.
-4. **Convert button location (D11).** Command bar above the content; Abort
-   takes its place during a run.
-5. **Live panel after a run (D12).** Auto-switch Raw → Preview on completion.
-   Copy keeps always copying raw text.
-6. **Application menu on Windows and Linux (D4).** Remove it
-   (`Menu.setApplicationMenu(null)`); macOS keeps its default menu for Edit roles.
-7. **Automated accessibility scan (B6).** Yes — axe-core joins the e2e smoke
-   test once D2 and D3 have landed.
-
-### Carried-over backlog (not part of Wave D)
-
-- **B1 · Concurrency setting.** `concurrencyFor()` in
-  `src/services/providerDefaults.ts` is a constant with no Settings UI.
-- **B2 · Watch-mode reporting.** Tracked in D10 and D12.
-- **B3 · Price table.** `PRICES_USD_PER_MTOK` is maintained by hand. Fetching
-  per-model prices from OpenRouter is optional.
-- **B4 · e2e coverage.** Paste, watch auto-run and frontmatter are unit-tested
-  but not in the smoke spec. The headless half landed with D0 (`1168669`) —
-  the smoke spec and `ui:shots` both run with no display.
-- **B5 · Mistral OCR with an empty response.** On record as a hard failure.
-  Revisit only if it is reported.
-- **B6 · Automated accessibility scan.** Decided (point 7): yes — axe-core joins the smoke spec once D2 and D3 land. Both landed 2026-12-05; unblocked.
-
----
-
-## Shipped index
-
-Lane IDs are listed in plan order. "Where" is the commit that landed the lane.
 
 ### Wave D Stage 2 — 2026-12-05 (platform integration)
 
